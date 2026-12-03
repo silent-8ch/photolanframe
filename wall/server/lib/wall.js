@@ -1,0 +1,355 @@
+'use strict';
+
+// The wall-wide settings the control page can change (PROTOCOL.md, "Effects
+// (v2)" and `setBrightness`): validation of what we send, and reading of
+// what the host reports.
+
+const TRANSITIONS = ['fade', 'wipe', 'none'];
+const OVERLAYS = ['none', 'snow', 'rain', 'fireflies', 'sweep'];
+const EFFECT_FIELDS = {
+  drift: 'boolean',
+  transition: TRANSITIONS,
+  overlay: OVERLAYS,
+  ball: 'boolean',
+  audience: 'boolean',
+  window: 'boolean',
+};
+const BRIGHTNESS = { min: 0.05, max: 1 };
+const ZOOM = { min: 1, max: 8 };
+
+const fail = (error) => ({ error });
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/** `{drift?, transition?, overlay?, ball?, audience?, window?}` -> a `setEffects` message. */
+function validateEffects(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const message = { type: 'setEffects' };
+  let count = 0;
+  for (const [field, value] of Object.entries(body)) {
+    const rule = Object.hasOwn(EFFECT_FIELDS, field) ? EFFECT_FIELDS[field] : null;
+    if (!rule) return fail(`unknown effect "${String(field).slice(0, 40)}"`);
+    if (rule === 'boolean') {
+      if (typeof value !== 'boolean') return fail(`${field} must be true or false`);
+    } else if (typeof value !== 'string' || !rule.includes(value)) {
+      return fail(`${field} must be one of: ${rule.join(', ')}`);
+    }
+    message[field] = value;
+    count++;
+  }
+  if (!count) return fail('nothing to change');
+  return { message };
+}
+
+/** `{zoom, cx, cy}` -> a `setView` message. */
+function validateView(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const { zoom, cx, cy } = body;
+  if (!isNumber(zoom) || zoom < ZOOM.min || zoom > ZOOM.max) return fail(`zoom must be a number from ${ZOOM.min} to ${ZOOM.max}`);
+  for (const [name, v] of [['cx', cx], ['cy', cy]]) {
+    if (!isNumber(v) || v < 0 || v > 1) return fail(`${name} must be a number from 0 to 1`);
+  }
+  return { message: { type: 'setView', zoom, cx, cy } };
+}
+
+/** `{value}` -> a `setBrightness` message. */
+function validateBrightness(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const { value } = body;
+  if (!isNumber(value) || value < BRIGHTNESS.min || value > BRIGHTNESS.max) {
+    return fail(`value must be a number from ${BRIGHTNESS.min} to ${BRIGHTNESS.max}`);
+  }
+  return { message: { type: 'setBrightness', value } };
+}
+
+/** `{on}` -> a `setCameras` message (PROTOCOL.md, "Turning the cameras on and off"). */
+function validateCameras(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  for (const field of Object.keys(body)) {
+    if (field !== 'on') return fail(`unknown camera setting "${String(field).slice(0, 40)}"`);
+  }
+  if (typeof body.on !== 'boolean') return fail('on must be true or false');
+  return { message: setCameras(body.on) };
+}
+
+/** The `setCameras` message itself. */
+function setCameras(on) {
+  return { type: 'setCameras', on: on === true };
+}
+
+/** Whether the frames' cameras are on (`state.cameras`; missing or not a boolean -> false). */
+function readCameras(msg) {
+  return !!msg && msg.cameras === true;
+}
+
+/**
+ * What a `state` message says about the wall-wide settings. `effects` and
+ * `view` are null when the host does not report them (an older app).
+ */
+function readWallState(msg) {
+  const out = { brightness: null, effects: null, view: null };
+  if (isNumber(msg.brightness)) out.brightness = Math.min(1, Math.max(0, msg.brightness));
+  const e = msg.effects;
+  if (e && typeof e === 'object' && !Array.isArray(e)) {
+    out.effects = {
+      drift: typeof e.drift === 'boolean' ? e.drift : true,
+      transition: TRANSITIONS.includes(e.transition) ? e.transition : 'fade',
+      overlay: OVERLAYS.includes(e.overlay) ? e.overlay : 'none',
+      ball: typeof e.ball === 'boolean' ? e.ball : false,
+      audience: typeof e.audience === 'boolean' ? e.audience : false,
+      window: typeof e.window === 'boolean' ? e.window : false,
+    };
+  }
+  const v = msg.view;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    out.view = {
+      zoom: isNumber(v.zoom) ? v.zoom : 1,
+      cx: isNumber(v.cx) ? v.cx : 0.5,
+      cy: isNumber(v.cy) ? v.cy : 0.5,
+    };
+  }
+  return out;
+}
+
+/** `{enabled?, volume?}` -> a `setAudio` message (PROTOCOL.md, "Audio controls"). */
+function validateAudio(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const message = { type: 'setAudio' };
+  for (const [field, value] of Object.entries(body)) {
+    if (field === 'enabled') {
+      if (typeof value !== 'boolean') return fail('enabled must be true or false');
+      message.enabled = value;
+    } else if (field === 'volume') {
+      if (!isNumber(value) || value < 0 || value > 1) return fail('volume must be a number from 0 to 1');
+      message.volume = value;
+    } else {
+      return fail(`unknown audio setting "${String(field).slice(0, 40)}"`);
+    }
+  }
+  if (Object.keys(message).length === 1) return fail('nothing to change');
+  return { message };
+}
+
+const SCREEN = { minSide: 64, maxSide: 32768, minFps: 5, maxFps: 60, maxDisplays: 16 };
+const isInt = (v) => Number.isInteger(v);
+
+/**
+ * A region picked on a screenshot, as fractions of it (0-1), -> pixels of the
+ * display it shows. Clamped into the display, at least 64 x 64.
+ */
+function regionToDisplay(region, display) {
+  const dw = display.w;
+  const dh = display.h;
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  let w = clamp(Math.round(region.w * dw), Math.min(SCREEN.minSide, dw), dw);
+  let h = clamp(Math.round(region.h * dh), Math.min(SCREEN.minSide, dh), dh);
+  const x = clamp(Math.round(region.x * dw), 0, dw - w);
+  const y = clamp(Math.round(region.y * dh), 0, dh - h);
+  return { x, y, w, h };
+}
+
+/**
+ * `{active?, display?, fps?, x?, y?, w?, h?, region?}` -> a `setScreen`
+ * message. `region` is `{x, y, w, h}` in fractions of the display and is
+ * converted to its pixels, which needs `displays` (from the host's state).
+ */
+function validateScreen(body, displays = null) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const message = { type: 'setScreen' };
+  const allowed = ['active', 'display', 'fps', 'x', 'y', 'w', 'h', 'region'];
+  for (const field of Object.keys(body)) {
+    if (!allowed.includes(field)) return fail(`unknown screen setting "${String(field).slice(0, 40)}"`);
+  }
+  if (body.active !== undefined) {
+    if (typeof body.active !== 'boolean') return fail('active must be true or false');
+    message.active = body.active;
+  }
+  if (body.display !== undefined) {
+    if (!isInt(body.display) || body.display < 0 || body.display >= SCREEN.maxDisplays) return fail('display must be a screen number');
+    if (displays && !displays.some((d) => d.index === body.display)) return fail('there is no such display');
+    message.display = body.display;
+  }
+  if (body.fps !== undefined) {
+    if (!isInt(body.fps) || body.fps < SCREEN.minFps || body.fps > SCREEN.maxFps) {
+      return fail(`fps must be a whole number from ${SCREEN.minFps} to ${SCREEN.maxFps}`);
+    }
+    message.fps = body.fps;
+  }
+  if (body.region !== undefined) {
+    const r = body.region;
+    if (['x', 'y', 'w', 'h'].some((k) => body[k] !== undefined)) return fail('give either region or x, y, w, h');
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return fail('region must be an object');
+    for (const k of ['x', 'y', 'w', 'h']) {
+      if (!isNumber(r[k]) || r[k] < 0 || r[k] > 1) return fail(`region.${k} must be a number from 0 to 1`);
+    }
+    if (r.w <= 0 || r.h <= 0) return fail('the region is empty');
+    if (body.display === undefined) return fail('region needs the display it was picked on');
+    const display = displays && displays.find((d) => d.index === body.display);
+    if (!display) return fail('the size of that display is not known');
+    Object.assign(message, regionToDisplay(r, display));
+  } else {
+    for (const k of ['x', 'y']) {
+      if (body[k] === undefined) continue;
+      if (!isInt(body[k]) || body[k] < 0 || body[k] > SCREEN.maxSide) return fail(`${k} must be a whole number of pixels`);
+      message[k] = body[k];
+    }
+    for (const k of ['w', 'h']) {
+      if (body[k] === undefined) continue;
+      if (!isInt(body[k]) || body[k] < SCREEN.minSide || body[k] > SCREEN.maxSide) return fail(`${k} must be at least ${SCREEN.minSide} pixels`);
+      message[k] = body[k];
+    }
+  }
+  if (Object.keys(message).length === 1) return fail('nothing to change');
+  return { message };
+}
+
+/** The screen-sharing part of a `state`: `{ screen, displays }`, each null when the host has none. */
+function readScreenState(msg) {
+  const out = { screen: null, displays: null };
+  if (Array.isArray(msg.displays)) {
+    out.displays = msg.displays
+      .filter((d) => d && typeof d === 'object' && isInt(d.index) && d.index >= 0 && d.w > 0 && d.h > 0)
+      .slice(0, SCREEN.maxDisplays)
+      .map((d) => ({ index: d.index, w: Math.round(d.w), h: Math.round(d.h), name: typeof d.name === 'string' ? d.name.slice(0, 80) : `Screen ${d.index}` }));
+  }
+  const s = msg.screen;
+  if (s && typeof s === 'object' && !Array.isArray(s)) {
+    const n = (v, fallback) => (isNumber(v) ? Math.round(v) : fallback);
+    out.screen = { active: s.active === true, display: n(s.display, 0), x: n(s.x, 0), y: n(s.y, 0), w: n(s.w, 1280), h: n(s.h, 720), fps: n(s.fps, 30) };
+  }
+  return out;
+}
+
+/** Width / height of the wall's bounding box (PROTOCOL.md, Geometry), or null without devices. */
+function wallAspect(devices) {
+  if (!Array.isArray(devices)) return null;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const d of devices) {
+    if (!d || typeof d !== 'object') continue;
+    const scale = isNumber(d.scale) ? d.scale : 1;
+    const bx = isNumber(d.bezelX) ? d.bezelX : 0;
+    const by = isNumber(d.bezelY) ? d.bezelY : 0;
+    if (![d.x, d.y, d.widthMm, d.heightMm].every(isNumber)) continue;
+    left = Math.min(left, d.x - bx);
+    top = Math.min(top, d.y - by);
+    right = Math.max(right, d.x + d.widthMm * scale + bx);
+    bottom = Math.max(bottom, d.y + d.heightMm * scale + by);
+  }
+  const w = right - left;
+  const h = bottom - top;
+  return w > 0 && h > 0 ? w / h : null;
+}
+
+const THERMAL = ['nominal', 'fair', 'serious', 'critical'];
+
+/** The devices of a `state`, with their stats (PROTOCOL.md, "Device stats") tidied for the page. */
+function readDevices(msg) {
+  if (!Array.isArray(msg.devices)) return [];
+  const num = (v) => (isNumber(v) ? v : null);
+  const out = [];
+  for (const d of msg.devices.slice(0, 64)) {
+    if (!d || typeof d !== 'object' || typeof d.id !== 'string') continue;
+    const s = d.stats && typeof d.stats === 'object' ? d.stats : null;
+    // The host's stream numbers, next to the stats or inside them.
+    const st = [d.stream, s && s.stream].find((v) => v && typeof v === 'object') || null;
+    out.push({
+      id: d.id.slice(0, 64),
+      name: typeof d.name === 'string' ? d.name.slice(0, 80) : '',
+      platform: typeof d.platform === 'string' ? d.platform.slice(0, 20) : '',
+      order: num(d.order),
+      online: d.online === true,
+      stats: s && {
+        battery: isNumber(s.battery) ? Math.min(1, Math.max(0, s.battery)) : null,
+        charging: typeof s.charging === 'boolean' ? s.charging : null,
+        tempC: num(s.tempC),
+        thermal: THERMAL.includes(s.thermal) ? s.thermal : null,
+        fps: num(s.fps),
+        mode: s.mode === 'STREAM' || s.mode === 'LOCAL' ? s.mode : null,
+        uptimeS: num(s.uptimeS),
+        at: num(s.at),
+      },
+      stream: st && { level: num(st.level), fps: num(st.fps), shown: num(st.shown), late: num(st.late), dropped: num(st.dropped) },
+    });
+  }
+  return out;
+}
+
+const MAX_SEEK_MS = 24 * 60 * 60 * 1000;
+
+/** `{positionMs}` -> a `seekVideo` message (the host clamps to the video's length). */
+function validateSeek(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const { positionMs } = body;
+  if (!isNumber(positionMs) || positionMs < 0 || positionMs > MAX_SEEK_MS) return fail('positionMs must be a number of milliseconds, 0 or more');
+  return { message: { type: 'seekVideo', positionMs: Math.round(positionMs) } };
+}
+
+/** The `audio` part of a `state` message; null when the host has none (a phone host). */
+function readAudioState(msg) {
+  const a = msg.audio;
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+  return {
+    enabled: typeof a.enabled === 'boolean' ? a.enabled : true,
+    volume: isNumber(a.volume) ? Math.min(1, Math.max(0, a.volume)) : 1,
+  };
+}
+
+const CALIBRATE = { steps: ['centre', 'left', 'right'], actions: ['finish', 'reset'], minMm: 500, maxMm: 6000 };
+
+/**
+ * `{step, distanceMm}` or `{action}` -> a `calibrate` message (PROTOCOL.md,
+ * "Camera calibration").
+ */
+function validateCalibrate(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  for (const field of Object.keys(body)) {
+    if (!['step', 'distanceMm', 'action'].includes(field)) return fail(`unknown calibration field "${String(field).slice(0, 40)}"`);
+  }
+  if (body.action !== undefined) {
+    if (body.step !== undefined || body.distanceMm !== undefined) return fail('give either a step or an action');
+    if (!CALIBRATE.actions.includes(body.action)) return fail(`action must be one of: ${CALIBRATE.actions.join(', ')}`);
+    return { message: { type: 'calibrate', action: body.action } };
+  }
+  if (!CALIBRATE.steps.includes(body.step)) return fail(`step must be one of: ${CALIBRATE.steps.join(', ')}`);
+  const d = body.distanceMm;
+  if (!isNumber(d) || d < CALIBRATE.minMm || d > CALIBRATE.maxMm) {
+    return fail(`distanceMm must be a number from ${CALIBRATE.minMm} to ${CALIBRATE.maxMm}`);
+  }
+  return { message: { type: 'calibrate', step: body.step, distanceMm: Math.round(d) } };
+}
+
+/** The host's `calibration` reply, tidied for the page: `{step?, cameras?, samples?, done?, error?}`. */
+function readCalibrationReply(msg) {
+  const out = {};
+  if (CALIBRATE.steps.includes(msg.step)) out.step = msg.step;
+  const count = (v) => (isNumber(v) && v >= 0 ? Math.min(1e6, Math.round(v)) : null);
+  if (count(msg.cameras) !== null) out.cameras = count(msg.cameras);
+  if (count(msg.samples) !== null) out.samples = count(msg.samples);
+  if (msg.done === true) out.done = true;
+  if (msg.error !== undefined && msg.error !== null) out.error = typeof msg.error === 'string' && msg.error ? msg.error.slice(0, 200) : 'Calibration failed';
+  return out;
+}
+
+module.exports = {
+  BRIGHTNESS,
+  CALIBRATE,
+  OVERLAYS,
+  TRANSITIONS,
+  ZOOM,
+  readAudioState,
+  readCalibrationReply,
+  readCameras,
+  readDevices,
+  readScreenState,
+  regionToDisplay,
+  validateScreen,
+  wallAspect,
+  readWallState,
+  validateAudio,
+  validateSeek,
+  setCameras,
+  validateBrightness,
+  validateCalibrate,
+  validateCameras,
+  validateEffects,
+  validateView,
+};

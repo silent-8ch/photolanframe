@@ -1,0 +1,1725 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Photo Wall</title>
+<style>
+  :root {
+    --bg: #131210;
+    --panel: #1d1b18;
+    --panel-2: #26231f;
+    --line: #36322c;
+    --text: #f1ece3;
+    --muted: #a49c8f;
+    --accent: #f0b34a;
+    --accent-ink: #231803;
+    --ok: #6fcf8a;
+    --bad: #f0796a;
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f1ea;
+      --panel: #ffffff;
+      --panel-2: #efe9df;
+      --line: #ddd5c8;
+      --text: #24201a;
+      --muted: #6f675b;
+      --accent: #b56f00;
+      --accent-ink: #ffffff;
+      --ok: #1f8a46;
+      --bad: #c23b2a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    padding: 0 max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  main { max-width: 1040px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 18px 0 14px;
+  }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; font-weight: 650; }
+  h2 { font-size: 13px; margin: 0; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+    padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+    font-size: 13px; color: var(--muted);
+  }
+  .pill span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); flex: none; }
+  .pill.on .dot { background: var(--ok); }
+  .pill.on { color: var(--text); }
+
+  .now {
+    display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 20px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px;
+  }
+  .preview {
+    aspect-ratio: 3 / 2; background: #000; border-radius: 8px; overflow: hidden;
+    display: grid; place-items: center; color: #8a8377; font-size: 13px; text-align: center; padding: 0;
+  }
+  .preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .preview .empty { padding: 16px; }
+  .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .name { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; margin-top: 4px; }
+  .sub { color: var(--muted); font-size: 13px; min-height: 1.45em; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, .btn {
+    font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 16px; min-height: 42px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  button:hover, .btn:hover { border-color: var(--muted); }
+  button:active, .btn:active { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary, .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .transport button { flex: 1 1 0; min-width: 84px; }
+  .settings { gap: 18px; padding-top: 12px; border-top: 1px solid var(--line); margin-top: auto; }
+  label.field { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+  input[type=number] {
+    font: inherit; width: 84px; padding: 8px 10px; min-height: 40px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  .switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--muted); font-size: 14px; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .switch i {
+    width: 42px; height: 24px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line);
+    position: relative; transition: background 0.15s; flex: none;
+  }
+  .switch i::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+    background: var(--muted); transition: transform 0.15s, background 0.15s;
+  }
+  .switch input:checked + i { background: var(--accent); border-color: transparent; }
+  .switch input:checked + i::after { transform: translateX(18px); background: var(--accent-ink); }
+  .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  }
+  .panel .row { gap: 10px 16px; }
+  select, input[type=search], input[type=password] {
+    font: inherit; padding: 8px 10px; min-height: 40px; border-radius: 8px; max-width: 100%;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  input[type=search], input[type=password] { width: 170px; }
+  input[type=range] { width: 160px; accent-color: var(--accent); }
+  button.small { padding: 6px 12px; min-height: 40px; }
+  .note { color: var(--muted); font-size: 13px; }
+  .note.bad { color: var(--bad); }
+  .attribution { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .panel[aria-disabled=true] .controls { opacity: 0.5; }
+  .skipped { margin-top: 14px; display: grid; gap: 6px; }
+  .skipped .item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; overflow-wrap: anywhere;
+  }
+  .skipped .item b { font-weight: 600; }
+  .skipped .item span { color: var(--muted); }
+  details.panel > summary { cursor: pointer; list-style-position: inside; }
+  details.panel #shareBody { display: flex; flex-direction: column; gap: 12px; }
+  .shot { position: relative; align-self: flex-start; max-width: 100%; line-height: 0; background: #000; border-radius: 8px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; min-height: 60px; min-width: 120px; }
+  .shot img { display: block; max-width: 100%; max-height: 60vh; pointer-events: none; }
+  .region { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); cursor: move; }
+  .region i { position: absolute; width: 18px; height: 18px; background: var(--accent); border-radius: 50%; }
+  .region i[data-h=nw] { left: -9px; top: -9px; cursor: nwse-resize; }
+  .region i[data-h=ne] { right: -9px; top: -9px; cursor: nesw-resize; }
+  .region i[data-h=sw] { left: -9px; bottom: -9px; cursor: nesw-resize; }
+  .region i[data-h=se] { right: -9px; bottom: -9px; cursor: nwse-resize; }
+  table.devices { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  table.devices th, table.devices td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.devices th { color: var(--muted); font-weight: 600; }
+  table.devices tr.off td { color: var(--muted); }
+  table.devices .warm { color: var(--accent); font-weight: 600; }
+  table.devices .hot { color: var(--bad); font-weight: 700; }
+  .alert {
+    margin-top: 12px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+    border: 1px solid color-mix(in srgb, var(--bad) 55%, transparent);
+    background: color-mix(in srgb, var(--bad) 12%, transparent);
+    overflow-wrap: anywhere;
+  }
+  .alert small { color: var(--muted); }
+
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 26px 0 12px; flex-wrap: wrap; }
+  .bar .hint { color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tile {
+    position: relative; border-radius: 10px; overflow: hidden; background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  .tile .pick {
+    display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: #000; min-height: 0;
+    aspect-ratio: 1; cursor: pointer;
+  }
+  .tile .pick:active { transform: none; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .cap {
+    padding: 6px 8px; font-size: 12px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tile.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .tile.current .cap { color: var(--text); }
+  .tile .badge {
+    display: none; position: absolute; left: 6px; top: 6px; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; pointer-events: none;
+  }
+  .tile.current .badge { display: block; }
+  .tile .kind.play { right: auto; left: 6px; top: auto; bottom: 34px; font-variant-numeric: tabular-nums; }
+  .tile .kind {
+    position: absolute; right: 6px; top: 6px; padding: 2px 7px; border-radius: 6px; pointer-events: none;
+    background: rgba(0, 0, 0, 0.62); color: #fff; font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
+  }
+  .tile .del {
+    position: absolute; right: 6px; top: 6px; width: 32px; height: 32px; min-height: 0; padding: 0;
+    border-radius: 50%; background: rgba(0, 0, 0, 0.62); color: #fff; border: 1px solid rgba(255, 255, 255, 0.25);
+    font-size: 18px; line-height: 1;
+  }
+  @media (hover: hover) {
+    .tile .del { opacity: 0; transition: opacity 0.12s; }
+    .tile:hover .del, .tile .del:focus-visible { opacity: 1; }
+  }
+  .nothing {
+    border: 1.5px dashed var(--line); border-radius: var(--radius); padding: 36px 16px; text-align: center; color: var(--muted);
+  }
+  .drop {
+    position: fixed; inset: 0; display: none; place-items: center; z-index: 10;
+    background: color-mix(in srgb, var(--bg) 82%, transparent); border: 3px dashed var(--accent);
+    font-size: 20px; font-weight: 600; pointer-events: none;
+  }
+  body.dragging .drop { display: grid; }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    max-width: min(92vw, 520px); padding: 10px 16px; border-radius: 10px; z-index: 20;
+    background: var(--text); color: var(--bg); font-size: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+    overflow-wrap: anywhere; white-space: pre-line;
+  }
+  details.panel #senseBody { display: flex; flex-direction: column; gap: 12px; }
+  .scene3d {
+    position: relative; height: min(62vh, 520px); min-height: 280px; background: #07090c; border-radius: 10px;
+    overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  }
+  .scene3d:active { cursor: grabbing; }
+  .scene3d canvas { display: block; width: 100%; height: 100%; }
+  .scene3d .hud {
+    position: absolute; left: 14px; top: 12px; display: flex; gap: 22px; pointer-events: none;
+    color: #d8ecff; text-shadow: 0 0 10px rgba(79, 209, 255, 0.45); font-variant-numeric: tabular-nums;
+  }
+  .scene3d .hud div { display: flex; flex-direction: column; }
+  .scene3d .hud b { font-size: 22px; font-weight: 300; letter-spacing: 0.02em; line-height: 1.1; }
+  .scene3d .hud small { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #7f93a8; }
+  .scene3d .msg { position: absolute; inset: auto 14px 12px; color: #7f93a8; font-size: 12px; pointer-events: none; }
+  .cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .cam { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .cam canvas { display: block; width: 100%; height: auto; border-radius: 6px; background: #05070a; }
+  .cam .cap { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .cam .cap span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cam .st { color: var(--muted); white-space: nowrap; }
+  .cam .st.ok { color: var(--ok); }
+  .cam .st.bad { color: var(--bad); }
+  .cam .st.warn { color: var(--accent); }
+  .calib { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .calib ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .calib li {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center;
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  }
+  .calib li b { display: block; font-weight: 600; }
+  .calib li .note { grid-column: 1 / -1; min-height: 1.45em; font-variant-numeric: tabular-nums; }
+  .calib li .note.ok, .calib .note.ok { color: var(--ok); }
+  .calib li.busy { border-color: var(--accent); }
+  .calib .count { color: var(--accent); font-weight: 600; }
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) {
+    .now { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 12px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+    .transport button { padding: 10px 8px; }
+    .panels { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Photo Wall</h1>
+    <div class="pill" id="hostPill" role="status"><span class="dot"></span><span id="hostText">Loading…</span></div>
+  </header>
+
+  <section class="now" aria-label="Now showing">
+    <div class="preview" id="preview"><div class="empty">No picture yet</div></div>
+    <div class="side">
+      <div>
+        <h2>Now showing</h2>
+        <div class="name" id="curName">–</div>
+        <div class="sub" id="curSub"></div>
+        <div class="row" id="timeline" hidden style="margin-top:10px">
+          <button id="seekBack" type="button" class="small" aria-label="Back 10 seconds">−10 s</button>
+          <input id="seek" type="range" min="0" max="1000" step="100" value="0" aria-label="Video position" style="flex:1 1 140px;width:auto">
+          <button id="seekFwd" type="button" class="small" aria-label="Forward 10 seconds">+10 s</button>
+          <span class="sub" id="seekLabel"></span>
+        </div>
+      </div>
+      <div class="row transport">
+        <button id="prev" type="button">Previous</button>
+        <button id="toggle" type="button" class="primary">Pause</button>
+        <button id="next" type="button">Next</button>
+      </div>
+      <div class="row settings">
+        <label class="field">Change every
+          <input id="interval" type="number" inputmode="numeric" min="3" max="86400" step="1" value="60">
+          seconds
+        </label>
+        <label class="switch"><input id="shuffle" type="checkbox"><i></i>Shuffle</label>
+      </div>
+    </div>
+  </section>
+
+  <div class="alert" id="alert" role="alert" hidden></div>
+
+  <div class="panels">
+    <section class="panel" aria-label="Picture source">
+      <h2>Pictures from</h2>
+      <div class="row">
+        <select id="source" aria-label="Picture source">
+          <option value="folder">Folder on this Mac</option>
+          <option value="giphy">GIPHY</option>
+          <option value="both">Folder + GIPHY</option>
+        </select>
+        <span class="attribution" id="giphyAttr" hidden>Powered by GIPHY</span>
+      </div>
+      <div id="giphyBox" hidden>
+        <div class="row">
+          <label class="field">Search <input id="gq" type="search" maxlength="100" placeholder="trending" autocomplete="off"></label>
+          <label class="field">Rating
+            <select id="grating">
+              <option value="g">G</option>
+              <option value="pg">PG</option>
+              <option value="pg-13">PG-13</option>
+              <option value="r">R</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="field">API key <input id="gkey" type="password" autocomplete="off" spellcheck="false"></label>
+          <button id="gkeySave" type="button" class="small">Save key</button>
+          <button id="gkeyClear" type="button" class="small" hidden>Forget key</button>
+          <span class="note" id="gkeyState"></span>
+        </div>
+        <div class="note" id="gstatus" style="margin-top:10px"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="wallPanel" aria-label="Wall settings">
+      <h2>Wall</h2>
+      <div class="note" id="wallNote" hidden></div>
+      <div class="row">
+        <label class="field">Brightness
+          <input id="brightness" type="range" min="5" max="100" step="5" value="60">
+          <span id="brightnessVal">–</span>
+        </label>
+      </div>
+      <div class="row" id="soundRow">
+        <label class="switch"><input id="soundOn" type="checkbox"><i></i>Sound</label>
+        <label class="field">Volume
+          <input id="volume" type="range" min="0" max="100" step="1" value="80">
+          <span id="volumeVal">–</span>
+        </label>
+        <span class="note" id="soundNote" hidden></span>
+      </div>
+      <div class="controls" id="fx">
+        <div class="row">
+          <label class="switch"><input id="fxDrift" type="checkbox" data-fx="drift"><i></i>Drift</label>
+          <label class="switch"><input id="fxBall" type="checkbox" data-fx="ball"><i></i>Ball</label>
+          <label class="switch" title="Faces on the wall whose eyes follow you (desktop host, needs the cameras)"><input id="fxAudience" type="checkbox" data-fx="audience"><i></i>Audience</label>
+          <label class="switch" title="A 3D room seen through the wall as a window, following where you stand (desktop host, needs the cameras)"><input id="fxWindow" type="checkbox" data-fx="window"><i></i>3D window</label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="field">Transition
+            <select id="fxTransition" data-fx="transition">
+              <option value="fade">Fade</option>
+              <option value="wipe">Wipe</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label class="field">Overlay
+            <select id="fxOverlay" data-fx="overlay">
+              <option value="none">None</option>
+              <option value="snow">Snow</option>
+              <option value="rain">Rain</option>
+              <option value="fireflies">Fireflies</option>
+              <option value="sweep">Sweep</option>
+            </select>
+          </label>
+          <button id="resetView" type="button" class="small">Reset view</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <details class="panel" id="devicesPanel" style="margin-top:12px">
+    <summary><h2 style="display:inline">Devices</h2> <span class="note" id="devicesCount"></span></summary>
+    <div style="overflow-x:auto">
+      <table class="devices">
+        <thead><tr><th>Device</th><th>Battery</th><th>Temp</th><th>Thermal</th><th>Mode</th><th>Stream</th><th>Local fps</th><th>Uptime</th><th>Stats age</th></tr></thead>
+        <tbody id="devicesBody"></tbody>
+      </table>
+    </div>
+  </details>
+
+  <details class="panel" id="sensePanel" style="margin-top:12px">
+    <summary><h2 style="display:inline">Camera view</h2> <span class="note" id="senseState"></span></summary>
+    <div id="senseBody">
+      <div class="row">
+        <label class="switch" title="Turn the front cameras of every frame on or off"><input id="camerasOn" type="checkbox"><i></i>Cameras</label>
+      </div>
+      <div class="scene3d" id="senseScene" aria-label="3D view of the wall and the person in front of it">
+        <div class="hud" aria-live="off">
+          <div><b id="senseDist">–</b><small>from wall</small></div>
+          <div><b id="senseAngle">–</b><small>angle</small></div>
+          <div><b id="senseCount">–</b><small>cameras</small></div>
+          <div title="How far the wall leans back, from the frames' gravity sensors"><b id="senseTilt">–</b><small>tilt</small></div>
+        </div>
+        <div class="msg" id="senseMsg">Drag to orbit · scroll to zoom · double-click to reset</div>
+      </div>
+      <div class="cams" id="senseCams"></div>
+      <div class="calib" id="calib">
+        <h2>Calibrate cameras</h2>
+        <div class="note">Stand at a measured distance from the wall: measure straight out from the wall's surface to your face, square to the wall, not at an angle. Capture each position in turn, then press Finish. Only one person should be in view.</div>
+        <div class="row">
+          <label class="field">Distance from the wall
+            <input id="calDist" type="number" inputmode="decimal" min="0.5" max="6" step="0.05" value="1.5">
+            <select id="calUnit" aria-label="Unit"><option value="m" selected>m</option><option value="mm">mm</option></select>
+          </label>
+          <span class="note" id="calDistNote"></span>
+        </div>
+        <ol>
+          <li data-step="centre">
+            <div><b>1. Centre</b><span class="note">Stand centred, face level with the middle of the wall.</span></div>
+            <button type="button" class="small">Capture</button>
+            <span class="note" aria-live="polite"></span>
+          </li>
+          <li data-step="left">
+            <div><b>2. Left edge</b><span class="note">Line your face up with the wall's left edge (as you face it), at the same distance.</span></div>
+            <button type="button" class="small">Capture</button>
+            <span class="note" aria-live="polite"></span>
+          </li>
+          <li data-step="right">
+            <div><b>3. Right edge</b><span class="note">Line your face up with the wall's right edge (as you face it), at the same distance.</span></div>
+            <button type="button" class="small">Capture</button>
+            <span class="note" aria-live="polite"></span>
+          </li>
+        </ol>
+        <div class="row">
+          <button id="calFinish" type="button" class="primary">Finish</button>
+          <button id="calReset" type="button">Reset</button>
+          <span class="note" id="calResult" aria-live="polite"></span>
+        </div>
+        <div id="calCurrent"></div>
+      </div>
+    </div>
+  </details>
+
+  <details class="panel" id="sharePanel" style="margin-top:12px">
+    <summary><h2 style="display:inline">Share screen</h2> <span class="note" id="shareState"></span></summary>
+    <div class="note" id="shareNote" hidden></div>
+    <div id="shareBody">
+      <div class="row">
+        <label class="field">Display <select id="shareDisplay"></select></label>
+        <label class="field">Frames per second
+          <select id="shareFps"><option value="15">15</option><option value="30" selected>30</option><option value="60">60</option></select>
+        </label>
+        <button id="shareMatch" type="button" class="small">Match wall shape</button>
+        <span class="note" id="shareSize"></span>
+      </div>
+      <div class="shot" id="shot">
+        <img id="shotImg" alt="Screenshot of the display" draggable="false">
+        <div class="region" id="region"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>
+      </div>
+      <div class="row">
+        <button id="shareStart" type="button" class="primary">Start sharing</button>
+        <button id="shareStop" type="button">Stop sharing</button>
+      </div>
+    </div>
+  </details>
+
+  <div class="bar">
+    <div class="row"><h2 id="count">Pictures</h2><span class="attribution" id="gridAttr" hidden>Powered by GIPHY</span></div>
+    <div class="row">
+      <span class="hint" id="uploadHint">Drop pictures anywhere, or</span>
+      <label class="btn primary" for="file" id="addBtn" tabindex="0" role="button">Add pictures</label>
+      <input id="file" type="file" multiple hidden
+        accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.mp4,.mov,.m4v,.webm">
+    </div>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="nothing" id="nothing" hidden>The picture folder is empty. Add a few pictures to start the slideshow.</div>
+  <div class="skipped" id="skipped" hidden></div>
+</main>
+
+<div class="drop">Drop to add to the wall</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const enc = encodeURIComponent;
+  let st = null;        // last status from the server
+  let listSig = '';     // signature of the rendered grid
+  let skew = 0;         // server clock minus ours
+  let reachable = true;
+  let busy = false;     // uploading
+  let toastTimer = null;
+
+  function toast(message) {
+    const t = $('toast');
+    t.textContent = message;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 4500);
+  }
+
+  async function call(method, path, body) {
+    const init = { method, cache: 'no-store' };
+    if (body !== undefined) {
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify(body);
+    }
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      toast('Could not reach the feed on the Mac.');
+      return null;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* no body */ }
+    if (!res.ok) {
+      toast((data && data.error) || ('Request failed (' + res.status + ')'));
+      return null;
+    }
+    if (data && data.items) apply(data);
+    return data;
+  }
+
+  function apply(status) {
+    st = status;
+    skew = status.now - Date.now();
+    if (status.hostNow) hostSkew = status.hostNow - Date.now();
+    reachable = true;
+    render();
+  }
+
+  async function refresh() {
+    try {
+      const res = await fetch('/api/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('status ' + res.status);
+      apply(await res.json());
+    } catch (e) {
+      reachable = false;
+      render();
+    }
+  }
+
+  function clock(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(s / 60);
+    return m + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function ago(at) {
+    const s = Math.max(0, Math.round((Date.now() + skew - at) / 1000));
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    return Math.floor(s / 3600) + ' h ago';
+  }
+
+
+  function renderHost() {
+    const pill = $('hostPill');
+    let text;
+    let on = false;
+    if (!reachable) {
+      text = 'Feed on the Mac is not responding';
+    } else if (!st) {
+      text = 'Loading…';
+    } else if (st.host.connected) {
+      on = true;
+      text = 'Connected to wall' + (st.host.name ? ' “' + st.host.name + '”' : '') + ' at ' + st.host.address;
+    } else if (st.host.address) {
+      text = 'Wall at ' + st.host.address + ' not reachable, retrying…';
+    } else {
+      text = 'Looking for the wall on this network…';
+    }
+    pill.classList.toggle('on', on);
+    $('hostText').textContent = text;
+  }
+
+  function renderNow() {
+    const cur = st.currentItem;
+    const preview = $('preview');
+    // A video is previewed by its thumbnail frame.
+    const shown = cur ? (cur.video ? cur.thumb : cur.full) : '';
+    const key = shown;
+    if (preview.dataset.key !== key) {
+      preview.dataset.key = key;
+      preview.textContent = '';
+      if (cur) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = shown;
+        preview.appendChild(img);
+      } else {
+        const d = document.createElement('div');
+        d.className = 'empty';
+        d.textContent = 'No picture yet';
+        preview.appendChild(d);
+      }
+    }
+    $('curName').textContent = cur ? cur.title : 'Nothing to show';
+
+    const parts = [];
+    if (cur) {
+      if (!st.host.connected) parts.push('Waiting for the wall');
+      else if (st.showing) parts.push('On the wall');
+      else if (st.pending) parts.push('Sending to the wall…');
+      else parts.push('Not on the wall');
+    }
+    if (st.sharing) parts.push('Sharing screen');
+    else if (st.settings.paused) parts.push('paused');
+    else if (st.nextAt) parts.push('next in ' + clock(st.nextAt - (Date.now() + skew)));
+    $('curSub').textContent = parts.join(' · ');
+
+    const none = st.items.length === 0;
+    $('prev').disabled = $('next').disabled = st.items.length < 2;
+    $('toggle').textContent = st.settings.paused ? 'Resume' : 'Pause';
+    $('toggle').disabled = none;
+    const interval = $('interval');
+    interval.min = st.limits.minInterval;
+    interval.max = st.limits.maxInterval;
+    if (document.activeElement !== interval) interval.value = st.settings.interval;
+    $('shuffle').checked = st.settings.shuffle;
+
+    const alert = $('alert');
+    if (st.lastError) {
+      alert.textContent = '';
+      alert.appendChild(document.createTextNode(
+        'Last error' + (st.lastError.picture ? ' (' + st.lastError.picture + ')' : '') + ': ' + st.lastError.message + ' '));
+      const small = document.createElement('small');
+      small.textContent = ago(st.lastError.at);
+      alert.appendChild(small);
+      alert.hidden = false;
+    } else {
+      alert.hidden = true;
+    }
+  }
+
+  function renderGrid() {
+    const grid = $('grid');
+    const tileSigOf = (p) => p.key + '\n' + p.thumb + '\n' + (p.durationMs || '');
+    const sig = st.items.map(tileSigOf).join('\n\n');
+    if (sig !== listSig) {
+      listSig = sig;
+      const old = new Map();
+      for (const el of Array.from(grid.children)) old.set(el.dataset.sig, el);
+      const frag = document.createDocumentFragment();
+      for (const p of st.items) {
+        const tileSig = tileSigOf(p);
+        let tile = old.get(tileSig);
+        if (!tile) {
+          tile = document.createElement('div');
+          tile.className = 'tile';
+          tile.dataset.sig = tileSig;
+          tile.dataset.key = p.key;
+          tile.dataset.kind = p.kind;
+          const pick = document.createElement('button');
+          pick.type = 'button';
+          pick.className = 'pick';
+          pick.title = 'Show ' + p.title + ' now';
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.referrerPolicy = 'no-referrer';
+          img.alt = p.title;
+          img.src = p.thumb;
+          pick.appendChild(img);
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = 'Now';
+          const cap = document.createElement('div');
+          cap.className = 'cap';
+          cap.textContent = p.title;
+          cap.title = p.title;
+          tile.append(pick, badge);
+          if (p.kind === 'folder') {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'del';
+            del.textContent = '×';
+            del.title = 'Delete ' + p.title;
+            del.setAttribute('aria-label', 'Delete ' + p.title);
+            tile.append(del);
+            if (p.video) {
+              const play = document.createElement('span');
+              play.className = 'kind play';
+              play.textContent = '▶ ' + (p.durationMs ? clock(p.durationMs) : 'video');
+              tile.append(play);
+            }
+          } else {
+            const kind = document.createElement('span');
+            kind.className = 'kind';
+            kind.textContent = 'GIPHY';
+            tile.append(kind);
+          }
+          tile.append(cap);
+        }
+        frag.appendChild(tile);
+      }
+      grid.textContent = '';
+      grid.appendChild(frag);
+    }
+    for (const el of grid.children) {
+      const isCur = el.dataset.key === st.current;
+      el.classList.toggle('current', isCur);
+      el.firstChild.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+    }
+    $('count').textContent = 'Pictures (' + st.items.length + ')';
+    $('gridAttr').hidden = !st.items.some((p) => p.kind === 'giphy');
+    const nothing = $('nothing');
+    nothing.hidden = st.items.length > 0;
+    nothing.textContent = st.source === 'folder'
+      ? 'The picture folder is empty. Add a few pictures to start the slideshow.'
+      : st.source === 'giphy' ? 'Nothing from GIPHY yet.' : 'No pictures yet.';
+
+    // Pictures in the folder that cannot be shown, and why.
+    const skipped = $('skipped');
+    const skipSig = st.skipped.map((p) => p.name + '\n' + p.reason).join('\n\n');
+    if (skipped.dataset.sig !== skipSig) {
+      skipped.dataset.sig = skipSig;
+      skipped.textContent = '';
+      for (const p of st.skipped) {
+        const row = document.createElement('div');
+        row.className = 'item';
+        const text = document.createElement('div');
+        const name = document.createElement('b');
+        name.textContent = p.name;
+        const why = document.createElement('span');
+        why.textContent = (p.pending ? ' is being converted…' : ' is not shown: ' + p.reason);
+        text.append(name, why);
+        row.append(text);
+        if (!p.pending) {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'small';
+          del.textContent = 'Delete';
+          del.dataset.skipped = p.name;
+          row.append(del);
+        }
+        skipped.append(row);
+      }
+    }
+    skipped.hidden = st.skipped.length === 0;
+  }
+
+  function renderSource() {
+    const g = st.giphy;
+    const usesGiphy = st.source !== 'folder';
+    const idle = (el) => document.activeElement !== el;
+    if (idle($('source'))) $('source').value = st.source;
+    $('giphyBox').hidden = !usesGiphy;
+    $('giphyAttr').hidden = !usesGiphy;
+    if (idle($('gq'))) $('gq').value = g.query;
+    if (idle($('grating'))) $('grating').value = g.rating;
+    const fromStartup = g.keyFrom === 'startup';
+    $('gkeyState').textContent = !g.keySet ? 'not set' : fromStartup ? 'set when the server was started' : 'set';
+    $('gkey').placeholder = g.keySet ? '••••••••' : 'paste your key';
+    $('gkey').disabled = $('gkeySave').disabled = fromStartup;
+    $('gkeyClear').hidden = g.keyFrom !== 'page';
+    const status = $('gstatus');
+    let text = '';
+    if (g.error) text = g.error.message;
+    else if (g.state === 'loading') text = 'Asking GIPHY…';
+    else if (g.state === 'ok') text = g.count + ' GIFs, ' + (g.query ? 'search “' + g.query + '”' : 'trending') + ', updated ' + ago(g.fetchedAt);
+    status.textContent = text;
+    status.classList.toggle('bad', !!g.error);
+  }
+
+  function renderWall() {
+    const w = st.wall;
+    const connected = st.host.connected;
+    const idle = (el) => document.activeElement !== el;
+    const note = $('wallNote');
+    let message = '';
+    if (!connected) message = 'Not connected to the wall.';
+    else if (!w) message = 'Waiting for the wall to report its settings.';
+    else if (!w.effects) message = 'This wall app does not support effects yet; update the app on the host phone.';
+    note.textContent = message;
+    note.hidden = !message;
+
+    const b = $('brightness');
+    b.disabled = !connected;
+    if (w && w.brightness !== null && idle(b) && !brightnessBusy) {
+      b.value = Math.round(w.brightness * 100);
+      $('brightnessVal').textContent = Math.round(w.brightness * 100) + '%';
+    } else if (!w || w.brightness === null) {
+      if (idle(b)) $('brightnessVal').textContent = '–';
+    }
+
+    // Sound exists only on the desktop host.
+    const a = connected ? st.audio : null;
+    const soundNote = $('soundNote');
+    soundNote.textContent = connected && w && !a ? 'This wall host has no sound.' : '';
+    soundNote.hidden = !soundNote.textContent;
+    const on = $('soundOn');
+    const vol = $('volume');
+    on.disabled = vol.disabled = !a;
+    if (a) {
+      if (idle(on)) on.checked = a.enabled;
+      if (idle(vol) && !volumeBusy) {
+        vol.value = Math.round(a.volume * 100);
+        $('volumeVal').textContent = Math.round(a.volume * 100) + '%';
+      }
+    } else {
+      $('volumeVal').textContent = '–';
+    }
+
+    const fx = connected && w && w.effects ? w.effects : null;
+    $('wallPanel').setAttribute('aria-disabled', fx ? 'false' : 'true');
+    for (const el of $('fx').querySelectorAll('[data-fx]')) {
+      el.disabled = !fx;
+      if (!fx || !idle(el)) continue;
+      if (el.type === 'checkbox') el.checked = !!fx[el.dataset.fx];
+      else el.value = fx[el.dataset.fx];
+    }
+    $('resetView').disabled = !fx;
+  }
+
+  // The frames' cameras (state.cameras); unknown (null) while not connected.
+  function renderCameras() {
+    const on = $('camerasOn');
+    const known = st.host.connected && typeof st.cameras === 'boolean';
+    on.disabled = !known;
+    if (known && document.activeElement !== on) on.checked = st.cameras;
+  }
+
+  function render() {
+    renderHost();
+    if (!st) return;
+    renderNow();
+    renderGrid();
+    renderSource();
+    renderWall();
+    renderShare();
+    renderDevices();
+    renderCameras();
+  }
+
+  $('grid').addEventListener('click', (ev) => {
+    const tile = ev.target.closest('.tile');
+    if (!tile) return;
+    const key = tile.dataset.key;
+    if (ev.target.closest('.del')) {
+      if (confirm('Delete "' + key + '" from the picture folder?')) call('DELETE', '/api/pictures/' + enc(key));
+    } else if (ev.target.closest('.pick')) {
+      call('POST', '/api/show', { key });
+    }
+  });
+  $('skipped').addEventListener('click', (ev) => {
+    const name = ev.target.dataset && ev.target.dataset.skipped;
+    if (name && confirm('Delete "' + name + '" from the picture folder?')) call('DELETE', '/api/pictures/' + enc(name));
+  });
+
+  $('source').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/settings', { source: ev.target.value }); });
+  $('grating').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/settings', { giphyRating: ev.target.value }); });
+  $('gq').addEventListener('change', (ev) => call('POST', '/api/settings', { giphyQuery: ev.target.value }));
+  $('gq').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.target.blur(); });
+  const saveKey = () => {
+    const input = $('gkey');
+    const value = input.value.trim();
+    if (!value) return;
+    call('POST', '/api/settings', { giphyKey: value }).then((ok) => { if (ok) { input.value = ''; toast('GIPHY key saved.'); } });
+  };
+  $('gkeySave').addEventListener('click', saveKey);
+  $('gkey').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') saveKey(); });
+  $('gkeyClear').addEventListener('click', () => {
+    if (confirm('Forget the saved GIPHY key?')) call('POST', '/api/settings', { giphyKey: '' });
+  });
+
+  let brightnessBusy = false;
+  let brightnessTimer = null;
+  $('brightness').addEventListener('input', (ev) => {
+    $('brightnessVal').textContent = ev.target.value + '%';
+    brightnessBusy = true;
+    clearTimeout(brightnessTimer);
+    brightnessTimer = setTimeout(() => {
+      call('POST', '/api/brightness', { value: Number(ev.target.value) / 100 }).then(() => {
+        setTimeout(() => { brightnessBusy = false; }, 800);
+      });
+    }, 150);
+  });
+  // Volume: at most one update every 250 ms while dragging, and one on release.
+  let volumeBusy = false;
+  let volumeLast = 0;
+  let volumeTimer = null;
+  const sendVolume = () => {
+    clearTimeout(volumeTimer);
+    volumeTimer = null;
+    volumeLast = Date.now();
+    return call('POST', '/api/audio', { volume: Number($('volume').value) / 100 });
+  };
+  $('volume').addEventListener('input', (ev) => {
+    $('volumeVal').textContent = ev.target.value + '%';
+    volumeBusy = true;
+    const wait = 250 - (Date.now() - volumeLast);
+    if (wait <= 0) sendVolume();
+    else if (!volumeTimer) volumeTimer = setTimeout(sendVolume, wait);
+  });
+  $('volume').addEventListener('change', () => {
+    sendVolume().then(() => setTimeout(() => { volumeBusy = false; }, 800));
+  });
+  $('soundOn').addEventListener('change', (ev) => {
+    ev.target.blur();
+    call('POST', '/api/audio', { enabled: ev.target.checked });
+  });
+  $('camerasOn').addEventListener('change', (ev) => {
+    ev.target.blur();
+    call('POST', '/api/cameras', { on: ev.target.checked });
+  });
+  $('fx').addEventListener('change', (ev) => {
+    const el = ev.target;
+    if (!el.dataset || !el.dataset.fx) return;
+    const body = {};
+    body[el.dataset.fx] = el.type === 'checkbox' ? el.checked : el.value;
+    el.blur();
+    call('POST', '/api/effects', body);
+  });
+  $('resetView').addEventListener('click', () => call('POST', '/api/view', { zoom: 1, cx: 0.5, cy: 0.5 }));
+  $('prev').addEventListener('click', () => call('POST', '/api/prev'));
+  $('next').addEventListener('click', () => call('POST', '/api/next'));
+  $('toggle').addEventListener('click', () => call('POST', st && st.settings.paused ? '/api/resume' : '/api/pause'));
+  $('shuffle').addEventListener('change', (ev) => call('POST', '/api/settings', { shuffle: ev.target.checked }));
+  $('interval').addEventListener('change', (ev) => {
+    const v = Number(ev.target.value);
+    if (!Number.isFinite(v) || v <= 0) {
+      if (st) ev.target.value = st.settings.interval;
+      return;
+    }
+    call('POST', '/api/settings', { interval: v }).then(() => { if (st) ev.target.value = st.settings.interval; });
+  });
+  $('interval').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.target.blur(); });
+
+  async function upload(files) {
+    files = Array.from(files || []);
+    if (!files.length || busy) return;
+    busy = true;
+    const hint = $('uploadHint');
+    const max = st ? st.limits.maxUploadBytes : 50 * 1024 * 1024;
+    const problems = [];
+    let done = 0;
+    for (const f of files) {
+      hint.textContent = 'Uploading ' + (done + 1) + ' of ' + files.length + '…';
+      done++;
+      const limit = /\.(mp4|mov|m4v|webm)$/i.test(f.name) && st ? st.limits.maxVideoBytes : max;
+      if (f.size > limit) {
+        problems.push(f.name + ': larger than ' + Math.round(limit / 1048576) + ' MB');
+        continue;
+      }
+      try {
+        const res = await fetch('/api/upload?name=' + enc(f.name), { method: 'POST', body: f });
+        if (!res.ok) {
+          let msg = 'failed (' + res.status + ')';
+          try { msg = (await res.json()).error || msg; } catch (e) { /* keep */ }
+          problems.push(f.name + ': ' + msg);
+        }
+      } catch (e) {
+        problems.push(f.name + ': upload failed');
+      }
+    }
+    busy = false;
+    hint.textContent = 'Drop pictures anywhere, or';
+    $('file').value = '';
+    if (problems.length) toast(problems.slice(0, 3).join('\n') + (problems.length > 3 ? '\n…' : ''));
+    else toast(files.length === 1 ? 'Picture added.' : files.length + ' pictures added.');
+    refresh();
+  }
+  $('file').addEventListener('change', (ev) => upload(ev.target.files));
+  $('addBtn').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      $('file').click();
+    }
+  });
+
+  let dragDepth = 0;
+  const hasFiles = (ev) => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth++;
+    document.body.classList.add('dragging');
+  });
+  window.addEventListener('dragover', (ev) => { if (hasFiles(ev)) ev.preventDefault(); });
+  window.addEventListener('dragleave', (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) document.body.classList.remove('dragging');
+  });
+  window.addEventListener('drop', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dragging');
+    upload(ev.dataTransfer.files);
+  });
+
+  refresh();
+  setInterval(refresh, 2000); // the feed itself asks the host for fresh device stats every 5 s
+  setInterval(() => { if (st && reachable) renderNow(); }, 1000);
+
+  // ---- devices: what each frame last reported about itself
+  function span(sec) {
+    if (sec === null || sec === undefined || !(sec >= 0)) return '–';
+    if (sec < 90) return Math.round(sec) + ' s';
+    if (sec < 5400) return Math.round(sec / 60) + ' min';
+    return (sec / 3600).toFixed(1) + ' h';
+  }
+  function renderDevices() {
+    const list = (st.devices || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+    $('devicesCount').textContent = list.length ? '· ' + list.filter((d) => d.online).length + ' of ' + list.length + ' online' : '';
+    const body = $('devicesBody');
+    body.textContent = '';
+    for (const d of list) {
+      const s = d.stats || {};
+      const row = document.createElement('tr');
+      if (!d.online) row.className = 'off';
+      const cell = (text, cls) => {
+        const td = document.createElement('td');
+        td.textContent = text;
+        if (cls) td.className = cls;
+        row.appendChild(td);
+      };
+      cell((d.order ? d.order + '. ' : '') + (d.name || d.id) + (d.online ? '' : ' (offline)'));
+      cell(s.battery === null || s.battery === undefined ? '–' : Math.round(s.battery * 100) + '%' + (s.charging ? ' ⚡' : ''));
+      const t = s.tempC;
+      cell(t === null || t === undefined ? '–' : t.toFixed(1) + ' °C', t >= 50 ? 'hot' : t >= 45 ? 'warm' : '');
+      cell(s.thermal || '–', s.thermal === 'critical' ? 'hot' : s.thermal === 'serious' ? 'warm' : '');
+      cell(s.mode || '–');
+      const q = d.stream;
+      cell(q ? 'L' + (q.level === null ? '?' : q.level) + ' · ' + [q.shown, q.late, q.dropped].map((v) => (v === null ? '–' : Math.round(v))).join(' / ') + ' /s' : '–');
+      cell(s.fps === null || s.fps === undefined ? '–' : String(Math.round(s.fps)));
+      cell(span(s.uptimeS));
+      cell(s.at && st.hostNow ? span(Math.max(0, (st.hostNow - s.at) / 1000)) + ' ago' : '–');
+      body.appendChild(row);
+    }
+  }
+
+  // ---- screen sharing: pick a region of one of the host's displays
+  const box = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }; // fractions of the screenshot
+  let boxDisplay = null;   // the display `box` was last loaded for
+  let boxTouched = false;  // the user moved it; do not overwrite from state
+  const currentDisplay = () => {
+    const list = (st && st.displays) || [];
+    const index = Number($('shareDisplay').value);
+    return list.find((d) => d.index === index) || list[0] || null;
+  };
+  function drawBox() {
+    const r = $('region').style;
+    r.left = box.x * 100 + '%';
+    r.top = box.y * 100 + '%';
+    r.width = box.w * 100 + '%';
+    r.height = box.h * 100 + '%';
+    const d = currentDisplay();
+    $('shareSize').textContent = d ? Math.round(box.w * d.w) + ' × ' + Math.round(box.h * d.h) + ' px' : '';
+  }
+  function loadShot() {
+    const d = currentDisplay();
+    if (!d || !$('sharePanel').open || document.hidden) return;
+    const img = new Image();
+    img.onload = () => { $('shotImg').src = img.src; };
+    img.src = '/screen/' + d.index + '.jpg?t=' + Date.now();
+  }
+  function renderShare() {
+    const has = st.host.connected && st.screen && st.displays && st.displays.length > 0;
+    const note = $('shareNote');
+    note.textContent = has ? '' : st.host.connected ? 'This wall host cannot share a screen (it needs the Mac host).' : 'Not connected to the wall.';
+    note.hidden = has;
+    $('shareBody').hidden = !has;
+    $('shareState').textContent = st.sharing ? '· sharing now' : '';
+    if (!has) return;
+    const select = $('shareDisplay');
+    const sig = st.displays.map((d) => d.index + ':' + d.w + 'x' + d.h + ':' + d.name).join('|');
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      select.textContent = '';
+      for (const d of st.displays) {
+        const o = document.createElement('option');
+        o.value = d.index;
+        o.textContent = d.name + ' (' + d.w + ' × ' + d.h + ')';
+        select.appendChild(o);
+      }
+      select.value = st.screen.display;
+      if (select.selectedIndex < 0) select.selectedIndex = 0;
+      loadShot();
+    }
+    const d = currentDisplay();
+    if (d && !boxTouched && boxDisplay !== d.index && d.index === st.screen.display) {
+      // Start from the region the host has.
+      boxDisplay = d.index;
+      box.w = Math.min(1, st.screen.w / d.w);
+      box.h = Math.min(1, st.screen.h / d.h);
+      box.x = Math.min(1 - box.w, st.screen.x / d.w);
+      box.y = Math.min(1 - box.h, st.screen.y / d.h);
+    }
+    if (document.activeElement !== $('shareFps') && [15, 30, 60].includes(st.screen.fps)) $('shareFps').value = st.screen.fps;
+    $('shareStop').disabled = !st.sharing;
+    $('shareMatch').disabled = !st.wallAspect;
+    drawBox();
+  }
+  function fitBox() {
+    const d = currentDisplay();
+    const minW = d ? Math.min(1, 64 / d.w) : 0.05;
+    const minH = d ? Math.min(1, 64 / d.h) : 0.05;
+    box.w = Math.min(1, Math.max(minW, box.w));
+    box.h = Math.min(1, Math.max(minH, box.h));
+    box.x = Math.min(1 - box.w, Math.max(0, box.x));
+    box.y = Math.min(1 - box.h, Math.max(0, box.y));
+  }
+  let drag = null;
+  $('shot').addEventListener('pointerdown', (ev) => {
+    const rect = $('shot').getBoundingClientRect();
+    const px = (ev.clientX - rect.left) / rect.width;
+    const py = (ev.clientY - rect.top) / rect.height;
+    const handle = ev.target.dataset && ev.target.dataset.h;
+    if (handle) {
+      // Resize: the opposite corner stays where it is.
+      drag = { mode: 'size', ax: handle.includes('w') ? box.x + box.w : box.x, ay: handle.includes('n') ? box.y + box.h : box.y };
+    } else if (ev.target.id === 'region') {
+      drag = { mode: 'move', dx: px - box.x, dy: py - box.y };
+    } else {
+      drag = { mode: 'size', ax: px, ay: py }; // draw a new box
+    }
+    boxTouched = true;
+    $('shot').setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+  $('shot').addEventListener('pointermove', (ev) => {
+    if (!drag) return;
+    const rect = $('shot').getBoundingClientRect();
+    const px = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+    const py = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
+    if (drag.mode === 'move') {
+      box.x = px - drag.dx;
+      box.y = py - drag.dy;
+    } else {
+      box.x = Math.min(px, drag.ax);
+      box.y = Math.min(py, drag.ay);
+      box.w = Math.abs(px - drag.ax);
+      box.h = Math.abs(py - drag.ay);
+    }
+    fitBox();
+    drawBox();
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    if (st && st.sharing) sendShare({});
+  };
+  $('shot').addEventListener('pointerup', endDrag);
+  $('shot').addEventListener('pointercancel', endDrag);
+  function sendShare(extra) {
+    const d = currentDisplay();
+    if (!d) return Promise.resolve(null);
+    return call('POST', '/api/screen', Object.assign({ display: d.index, region: { x: box.x, y: box.y, w: box.w, h: box.h }, fps: Number($('shareFps').value) }, extra));
+  }
+  $('shareStart').addEventListener('click', () => sendShare({ active: true }));
+  $('shareStop').addEventListener('click', () => call('POST', '/api/screen', { active: false }));
+  $('shareFps').addEventListener('change', (ev) => { ev.target.blur(); if (st && st.sharing) call('POST', '/api/screen', { fps: Number(ev.target.value) }); });
+  $('shareDisplay').addEventListener('change', (ev) => {
+    ev.target.blur();
+    boxTouched = false;
+    boxDisplay = null;
+    Object.assign(box, { x: 0, y: 0, w: 1, h: 1 });
+    drawBox();
+    loadShot();
+  });
+  $('shareMatch').addEventListener('click', () => {
+    // Same shape as the wall: keep the width and the centre, change the height.
+    const d = currentDisplay();
+    if (!d || !st.wallAspect) return;
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    let w = box.w * d.w;
+    let h = w / st.wallAspect;
+    if (h > d.h) { h = d.h; w = h * st.wallAspect; }
+    box.w = w / d.w;
+    box.h = h / d.h;
+    box.x = cx - box.w / 2;
+    box.y = cy - box.h / 2;
+    boxTouched = true;
+    fitBox();
+    drawBox();
+    if (st.sharing) sendShare({});
+  });
+  $('sharePanel').addEventListener('toggle', loadShot);
+  setInterval(loadShot, 3000);
+
+  // ---- video timeline: position = host clock - image.at, estimated locally
+  let hostSkew = 0;      // host clock minus this browser's
+  let seeking = false;   // the scrubber is being dragged
+  function videoNow() {
+    const v = st && st.host.connected && st.showing ? st.hostImage : null;
+    if (!v || v.kind !== 'video' || !(v.durationMs > 0)) return null;
+    const position = v.at ? Math.min(v.durationMs, Math.max(0, Date.now() + hostSkew - v.at)) : null;
+    return { durationMs: v.durationMs, position };
+  }
+  function renderTimeline() {
+    const v = videoNow();
+    $('timeline').hidden = !v;
+    if (!v) return;
+    const bar = $('seek');
+    bar.max = v.durationMs;
+    const known = v.position !== null;
+    bar.disabled = $('seekBack').disabled = $('seekFwd').disabled = !known;
+    if (!seeking && known) bar.value = v.position;
+    const at = seeking ? Number(bar.value) : v.position;
+    $('seekLabel').textContent = (known ? clock(at) : '–') + ' / ' + clock(v.durationMs);
+  }
+  function seekTo(ms) {
+    const v = videoNow();
+    if (!v) return Promise.resolve(null);
+    return call('POST', '/api/seek', { positionMs: Math.min(v.durationMs, Math.max(0, Math.round(ms))) });
+  }
+  $('seek').addEventListener('input', () => { seeking = true; renderTimeline(); });
+  $('seek').addEventListener('change', (ev) => {
+    seekTo(Number(ev.target.value)).then(() => { seeking = false; });
+  });
+  $('seekBack').addEventListener('click', () => { const v = videoNow(); if (v && v.position !== null) seekTo(v.position - 10000); });
+  $('seekFwd').addEventListener('click', () => { const v = videoNow(); if (v && v.position !== null) seekTo(v.position + 10000); });
+  setInterval(renderTimeline, 250);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+})();
+</script>
+<!-- Camera view: live sensing from every frame, drawn in 3D (three.js 0.187.0, vendored). -->
+<script src="/sense.js"></script>
+<script type="importmap">{ "imports": { "three": "/vendor/three.module.js" } }</script>
+<script type="module">
+  'use strict';
+  const S = window.PhotoWallSense;
+  const $ = (id) => document.getElementById(id);
+  const panel = $('sensePanel');
+  const DEG = Math.PI / 180;
+  const FEET = 1.63; // head centre to floor of the figure, m
+
+  // ---- live data from /api/sense
+  const data = { devices: [], reports: new Map(), layout: true, dirty: true };
+  let source = null;
+  let retryTimer = null;
+  const wanted = () => panel.open && !document.hidden;
+
+  function note(text) {
+    $('senseMsg').textContent = text || 'Drag to orbit · scroll to zoom · double-click to reset';
+  }
+
+  function connect() {
+    if (source || retryTimer) return;
+    const es = new EventSource('/api/sense');
+    source = es;
+    const parse = (ev) => { try { return JSON.parse(ev.data); } catch (e) { return null; } };
+    // When it arrived, on our clock: the server says how old it was when sent.
+    const local = (now, seen) => Date.now() - Math.max(0, now - seen);
+    es.addEventListener('snapshot', (ev) => {
+      const m = parse(ev);
+      if (!m) return;
+      data.devices = Array.isArray(m.devices) ? m.devices : [];
+      data.reports = new Map();
+      for (const [id, r] of Object.entries(m.reports || {})) data.reports.set(id, { sense: r.sense, receivedAt: local(m.now, r.seen) });
+      data.layout = data.dirty = true;
+      note('');
+    });
+    es.addEventListener('sense', (ev) => {
+      const m = parse(ev);
+      if (!m || !m.report || !m.report.sense) return;
+      data.reports.set(m.report.sense.id, { sense: m.report.sense, receivedAt: local(m.now, m.report.seen) });
+      data.dirty = true;
+    });
+    es.addEventListener('devices', (ev) => {
+      const m = parse(ev);
+      if (!m) return;
+      data.devices = Array.isArray(m.devices) ? m.devices : [];
+      const ids = new Set(data.devices.map((d) => d.id));
+      for (const id of [...data.reports.keys()]) if (!ids.has(id)) data.reports.delete(id);
+      data.layout = data.dirty = true;
+    });
+    es.onerror = () => {
+      // Refused (too many live views) or the feed went away for good: try again later.
+      if (es.readyState !== EventSource.CLOSED) return;
+      es.close();
+      if (source === es) source = null;
+      note('Live view not available right now; retrying…');
+      retryTimer = setTimeout(() => { retryTimer = null; if (wanted()) connect(); }, 5000);
+    };
+  }
+
+  function disconnect() {
+    if (source) source.close();
+    source = null;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
+  // ---- camera tiles: each frame's view, boxes only
+  const tiles = new Map(); // id -> { el, canvas, name, st }
+  function layoutTiles() {
+    const box = $('senseCams');
+    const list = data.devices.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+    for (const [id, t] of tiles) if (!list.some((d) => d.id === id)) { t.el.remove(); tiles.delete(id); }
+    for (const d of list) {
+      let t = tiles.get(d.id);
+      if (!t) {
+        const el = document.createElement('div');
+        el.className = 'cam';
+        const canvas = document.createElement('canvas');
+        const cap = document.createElement('div');
+        cap.className = 'cap';
+        const name = document.createElement('span');
+        const st = document.createElement('span');
+        st.className = 'st';
+        cap.append(name, st);
+        el.append(canvas, cap);
+        t = { el, canvas, name, st, sig: '' };
+        tiles.set(d.id, t);
+      }
+      t.name.textContent = (d.order ? d.order + '. ' : '') + (d.name || d.id);
+      t.name.title = t.name.textContent;
+      box.appendChild(t.el); // in order
+    }
+  }
+
+  const OFF_STALE_MS = 12000;
+
+  function statusOf(r, now) {
+    if (!r) return { key: 'none', text: 'no report', cls: '' };
+    // A frame with its camera off reports only every 5 s.
+    if (r.sense && r.sense.status === 'off' && !S.isStale(r.sense, r.receivedAt, now, OFF_STALE_MS)) return { key: 'off', text: 'off', cls: '' };
+    if (S.isStale(r.sense, r.receivedAt, now)) return { key: 'stale', text: 'stale', cls: 'warn' };
+    const s = r.sense;
+    if (s.status === 'ok') return { key: 'ok', text: 'ok · ' + (s.faces.length === 1 ? '1 face' : s.faces.length + ' faces'), cls: 'ok' };
+    if (s.status === 'noPermission') return { key: 'noPermission', text: 'no permission', cls: 'bad' };
+    if (s.status === 'noCamera') return { key: 'noCamera', text: 'no camera', cls: 'warn' };
+    return { key: 'error', text: 'error', cls: 'bad' };
+  }
+
+  function drawTiles(now) {
+    for (const d of data.devices) {
+      const t = tiles.get(d.id);
+      if (!t) continue;
+      const r = data.reports.get(d.id);
+      const st = statusOf(r, now);
+      const s = r && r.sense;
+      const sig = st.key + '|' + (s ? JSON.stringify([s.hfov, s.vfov, s.faces]) : '');
+      if (sig === t.sig) continue;
+      t.sig = sig;
+      t.st.textContent = st.text;
+      t.st.className = 'st ' + st.cls;
+      t.el.title = s && s.hfov ? 'Field of view ' + Math.round(s.hfov) + '° × ' + Math.round(s.vfov) + '°' : '';
+      let aspect = s && s.hfov && s.vfov ? Math.tan((s.hfov / 2) * DEG) / Math.tan((s.vfov / 2) * DEG) : 3 / 4;
+      aspect = Math.min(2.5, Math.max(0.4, aspect));
+      const W = 240;
+      const H = Math.round(W / aspect);
+      if (t.canvas.width !== W || t.canvas.height !== H) { t.canvas.width = W; t.canvas.height = H; }
+      const g = t.canvas.getContext('2d');
+      g.fillStyle = '#05070a';
+      g.fillRect(0, 0, W, H);
+      g.strokeStyle = 'rgba(120, 160, 200, 0.12)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let i = 1; i < 4; i++) {
+        g.moveTo((W * i) / 4, 0); g.lineTo((W * i) / 4, H);
+        g.moveTo(0, (H * i) / 4); g.lineTo(W, (H * i) / 4);
+      }
+      g.stroke();
+      if (!s || s.status !== 'ok') {
+        g.fillStyle = 'rgba(160, 180, 200, 0.5)';
+        g.font = '13px -apple-system, sans-serif';
+        g.textAlign = 'center';
+        g.fillText(st.text, W / 2, H / 2 + 4);
+        continue;
+      }
+      const big = S.largestFace(s);
+      const dim = st.key === 'stale' ? 0.35 : 1;
+      for (const f of s.faces) {
+        const main = f === big;
+        g.strokeStyle = main ? 'rgba(79, 209, 255, ' + dim + ')' : 'rgba(79, 209, 255, ' + 0.45 * dim + ')';
+        g.lineWidth = main ? 2.5 : 1.5;
+        g.shadowColor = 'rgba(79, 209, 255, 0.8)';
+        g.shadowBlur = main ? 8 : 0;
+        g.strokeRect(f.x * W, f.y * H, f.w * W, f.h * H);
+      }
+      g.shadowBlur = 0;
+    }
+  }
+
+  // ---- the 3D scene
+  let THREE = null;
+  let view = null;
+  let loading = null;
+
+  function ensureView() {
+    if (view || loading) return;
+    loading = import('three').then((mod) => {
+      THREE = mod;
+      try {
+        view = buildView();
+      } catch (e) {
+        note('The 3D view needs WebGL, which this browser does not offer.');
+      }
+      loop();
+    }, () => note('Could not load the 3D view.'));
+  }
+
+  function buildView() {
+    const host = $('senseScene');
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setClearColor(0x07090c, 1);
+    host.prepend(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x07090c, 7, 18);
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 60);
+    scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x0a0d12, 1.3));
+    const key = new THREE.DirectionalLight(0xffffff, 2.0);
+    key.position.set(2, 5, 6);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x5cc8ff, 1.4);
+    rim.position.set(-3, 2, -3);
+    scene.add(rim);
+
+    const grid = new THREE.GridHelper(14, 56, 0x2b4c69, 0x141e28);
+    grid.material.transparent = true;
+    grid.material.opacity = 0.6;
+    grid.material.depthWrite = false;
+    scene.add(grid);
+
+    const wall = new THREE.Group();
+    scene.add(wall);
+    const rays = new THREE.Group();
+    scene.add(rays);
+    const person = buildPerson();
+    scene.add(person.group, person.halo);
+
+    const v = {
+      renderer, scene, camera, grid, wall, rays, person,
+      bounds: null, markers: new Map(), rayPool: [],
+      orbit: { az: 0.65, el: 0.42, r: 4.6, target: new THREE.Vector3(0, -0.3, 1.0) },
+      smooth: null, opacity: 0, floorY: null, last: performance.now(), lastTiles: 0,
+    };
+    attachOrbit(v, host);
+    new ResizeObserver(() => resize(v, host)).observe(host);
+    resize(v, host);
+    return v;
+  }
+
+  function resize(v, host) {
+    const w = Math.max(1, host.clientWidth);
+    const h = Math.max(1, host.clientHeight);
+    v.renderer.setSize(w, h, false);
+    v.camera.aspect = w / h;
+    v.camera.updateProjectionMatrix();
+  }
+
+  function buildPerson() {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xd9dee5, roughness: 0.42, metalness: 0.15, transparent: true, opacity: 0 });
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 40, 28), mat);
+    const body = new THREE.Group();
+    group.add(head, body);
+    const part = (radius, length, x, y, tilt) => {
+      const m = new THREE.Mesh(new THREE.CapsuleGeometry(radius, length, 8, 20), mat);
+      m.position.set(x, y, 0);
+      m.rotation.z = tilt || 0;
+      body.add(m);
+    };
+    part(0.045, 0.05, 0, -0.16);          // neck
+    part(0.16, 0.4, 0, -0.5);             // torso
+    part(0.048, 0.56, -0.235, -0.56, -0.07); // arms
+    part(0.048, 0.56, 0.235, -0.56, 0.07);
+    part(0.068, 0.7, -0.09, -1.22);       // legs
+    part(0.068, 0.7, 0.09, -1.22);
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.3, 0.36, 72),
+      new THREE.MeshBasicMaterial({ color: 0x4fd1ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    group.visible = halo.visible = false;
+    return { group, body, mat, halo };
+  }
+
+  function attachOrbit(v, el) {
+    const o = v.orbit;
+    const pointers = new Map();
+    let pinch = null;
+    el.addEventListener('pointerdown', (ev) => {
+      el.setPointerCapture(ev.pointerId);
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      pinch = null;
+    });
+    el.addEventListener('pointermove', (ev) => {
+      const p = pointers.get(ev.pointerId);
+      if (!p) return;
+      if (pointers.size === 1) {
+        o.az -= (ev.clientX - p.x) * 0.006;
+        o.el = Math.min(1.45, Math.max(0.03, o.el + (ev.clientY - p.y) * 0.005));
+      }
+      p.x = ev.clientX;
+      p.y = ev.clientY;
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinch) o.r = Math.min(14, Math.max(0.8, o.r * (pinch / Math.max(1, dist))));
+        pinch = dist;
+      }
+    });
+    const up = (ev) => { pointers.delete(ev.pointerId); pinch = null; };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      o.r = Math.min(14, Math.max(0.8, o.r * Math.exp(ev.deltaY * 0.0012)));
+    }, { passive: false });
+    el.addEventListener('dblclick', () => { o.az = 0.65; o.el = 0.42; o.r = 4.6; });
+  }
+
+  // World mm (x right, y down, z into the room) -> scene metres (y up), centred on the wall.
+  function toScene(v, p, out) {
+    const b = v.bounds || { cx: 0, cy: 0 };
+    return (out || new THREE.Vector3()).set((p.x - b.cx) / 1000, -(p.y - b.cy) / 1000, (p.z || 0) / 1000);
+  }
+
+  function disposeGroup(g) {
+    for (const c of [...g.children]) {
+      g.remove(c);
+      c.traverse((n) => {
+        if (n.geometry) n.geometry.dispose();
+        if (n.material) {
+          if (n.material.map) n.material.map.dispose();
+          n.material.dispose();
+        }
+      });
+    }
+  }
+
+  function label(text) {
+    const c = document.createElement('canvas');
+    const g = c.getContext('2d');
+    const font = '500 40px -apple-system, BlinkMacSystemFont, sans-serif';
+    g.font = font;
+    c.width = Math.ceil(g.measureText(text).width) + 24;
+    c.height = 56;
+    g.font = font;
+    g.fillStyle = 'rgba(200, 225, 255, 0.85)';
+    g.textBaseline = 'middle';
+    g.fillText(text, 12, 29);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+    const h = 0.03;
+    s.scale.set((h * c.width) / c.height, h, 1);
+    return s;
+  }
+
+  function buildWall(v) {
+    disposeGroup(v.wall);
+    v.markers.clear();
+    v.bounds = S.wallBounds(data.devices);
+    for (const d of data.devices) {
+      const o = S.outerRect(d);
+      const r = S.screenRect(d);
+      const centre = (rect, z) => toScene(v, { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, z });
+      const bodyGeo = new THREE.PlaneGeometry(o.w / 1000, o.h / 1000);
+      const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: 0x141a21, roughness: 0.55, metalness: 0.35, side: THREE.DoubleSide }));
+      body.position.copy(centre(o, -3));
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(bodyGeo), new THREE.LineBasicMaterial({ color: d.online ? 0x4d6884 : 0x2a3542 }));
+      edge.position.copy(body.position);
+      const screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(r.w / 1000, r.h / 1000),
+        new THREE.MeshBasicMaterial({ color: d.online ? 0x2a3a4d : 0x181e26, side: THREE.DoubleSide }),
+      );
+      screen.position.copy(centre(r, 0));
+      const cam = S.cameraPoint(d);
+      const marker = new THREE.Mesh(new THREE.SphereGeometry(0.009, 16, 12), new THREE.MeshBasicMaterial({ color: 0x55606c }));
+      toScene(v, { x: cam.x, y: cam.y, z: 2 }, marker.position);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.014, 0.019, 32),
+        new THREE.MeshBasicMaterial({ color: 0x55606c, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+      );
+      ring.position.copy(marker.position);
+      const tag = label((d.order ? d.order + '. ' : '') + (d.name || d.id));
+      tag.position.copy(toScene(v, { x: o.x + o.w / 2, y: o.y + o.h + 30, z: 4 }));
+      v.wall.add(body, edge, screen, marker, ring, tag);
+      v.markers.set(d.id, { marker, ring });
+    }
+    // Floor below the wall until someone stands on it.
+    if (v.floorY === null && v.bounds) v.floorY = -(v.bounds.h / 2) / 1000 - 0.8;
+  }
+
+  const COLORS = { ok: 0x4fd1ff, stale: 0x5a6470, none: 0x3a424c, off: 0x3a424c, noPermission: 0xf0b34a, noCamera: 0xf0b34a, error: 0xf0796a };
+
+  function rayLine(v, i) {
+    let line = v.rayPool[i];
+    if (!line) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+      line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+      line.frustumCulled = false;
+      v.rayPool[i] = line;
+      v.rays.add(line);
+    }
+    line.visible = true;
+    return line;
+  }
+
+  function frame() {
+    const v = view;
+    const t = performance.now();
+    const dt = Math.min(100, t - v.last);
+    v.last = t;
+    const now = Date.now();
+    if (data.layout) {
+      data.layout = false;
+      buildWall(v);
+      layoutTiles();
+      data.dirty = true;
+    }
+    // Tiles: on news, and twice a second for staleness.
+    if (data.dirty || t - v.lastTiles > 500) {
+      data.dirty = false;
+      v.lastTiles = t;
+      drawTiles(now);
+    }
+
+    const found = S.locatePerson(data.devices, data.reports, now);
+    // The person: eased toward the estimate, fading in and out.
+    if (found) {
+      if (v.opacity < 0.05) v.smooth = null; // reappeared: no glide from where they left
+      v.smooth = S.ease(v.smooth, found.point, dt, 160);
+    }
+    v.opacity += ((found ? 1 : 0) - v.opacity) * (1 - Math.exp(-dt / 220));
+    const p = v.person;
+    const visible = v.smooth && v.opacity > 0.01;
+    p.group.visible = p.halo.visible = !!visible;
+    let head = null;
+    if (visible) {
+      head = toScene(v, v.smooth);
+      const floorTarget = head.y - FEET;
+      v.floorY = v.floorY === null ? floorTarget : v.floorY + (floorTarget - v.floorY) * (1 - Math.exp(-dt / 2500));
+      p.group.position.copy(head);
+      p.body.scale.y = Math.min(1.3, Math.max(0.4, (head.y - v.floorY) / FEET));
+      // Facing the wall's centre.
+      p.group.rotation.y = Math.atan2(head.x, head.z) + Math.PI;
+      p.mat.opacity = v.opacity;
+      p.halo.material.opacity = 0.7 * v.opacity;
+      p.halo.position.set(head.x, (v.floorY || 0) + 0.003, head.z);
+    }
+    if (v.floorY !== null) v.grid.position.y = v.floorY;
+
+    // Camera markers by status, rays toward every face.
+    let n = 0;
+    const tmp = new THREE.Vector3();
+    for (const d of data.devices) {
+      const r = data.reports.get(d.id);
+      const st = statusOf(r, now);
+      const m = v.markers.get(d.id);
+      if (m) {
+        const col = COLORS[st.key] || COLORS.none;
+        m.marker.material.color.setHex(col);
+        m.ring.material.color.setHex(col);
+      }
+      if (st.key !== 'ok') continue;
+      const big = S.largestFace(r.sense);
+      for (const f of r.sense.faces) {
+        const ray = S.faceRay(d, f);
+        if (!ray) continue;
+        let len = S.singleRayDistance(f.aw) || 2500;
+        if (f === big && v.smooth) {
+          const s = v.smooth;
+          const along = (s.x - ray.origin.x) * ray.dir.x + (s.y - ray.origin.y) * ray.dir.y + (s.z - ray.origin.z) * ray.dir.z;
+          if (along > 100) len = along;
+        }
+        len *= 1.12;
+        const line = rayLine(v, n++);
+        const pos = line.geometry.attributes.position;
+        const colr = line.geometry.attributes.color;
+        toScene(v, ray.origin, tmp);
+        pos.setXYZ(0, tmp.x, tmp.y, 0.002);
+        toScene(v, { x: ray.origin.x + ray.dir.x * len, y: ray.origin.y + ray.dir.y * len, z: ray.dir.z * len }, tmp);
+        pos.setXYZ(1, tmp.x, tmp.y, tmp.z);
+        const k = f === big ? 1 : 0.4;
+        colr.setXYZ(0, 0.31 * k, 0.82 * k, 1.0 * k);
+        colr.setXYZ(1, 0, 0, 0);
+        pos.needsUpdate = colr.needsUpdate = true;
+      }
+    }
+    for (let i = n; i < v.rayPool.length; i++) v.rayPool[i].visible = false;
+
+    // Readouts.
+    const out = visible && found ? S.readouts(v.smooth, v.bounds) : null;
+    $('senseDist').textContent = out ? (out.distanceMm / 1000).toFixed(2) + ' m' : '–';
+    $('senseAngle').textContent = out ? Math.abs(Math.round(out.angleDeg)) + '°' + (Math.round(out.angleDeg) > 0 ? ' R' : Math.round(out.angleDeg) < 0 ? ' L' : '') : '–';
+    $('senseCount').textContent = found ? found.cameras + ' / ' + data.devices.length : '0 / ' + data.devices.length;
+    $('senseState').textContent = data.devices.length ? (found ? '· someone ' + (found.point.z / 1000).toFixed(1) + ' m away' : '· nobody seen') : '';
+
+    // Orbit around a point between the wall and the person.
+    const o = v.orbit;
+    const goal = head ? new THREE.Vector3(head.x / 2, (head.y + (v.floorY || 0)) / 2, head.z / 2) : new THREE.Vector3(0, -0.3, 1.0);
+    o.target.lerp(goal, 1 - Math.exp(-dt / 600));
+    v.camera.position.set(
+      o.target.x + o.r * Math.cos(o.el) * Math.sin(o.az),
+      o.target.y + o.r * Math.sin(o.el),
+      o.target.z + o.r * Math.cos(o.el) * Math.cos(o.az),
+    );
+    v.camera.lookAt(o.target);
+    v.renderer.render(v.scene, v.camera);
+  }
+
+  let raf = 0;
+  function loop() {
+    if (raf || !view || !wanted()) return;
+    const step = () => {
+      raf = 0;
+      if (!wanted()) return;
+      frame();
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+
+  function update() {
+    if (wanted()) {
+      connect();
+      ensureView();
+      loop();
+    } else {
+      disconnect();
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  }
+  panel.addEventListener('toggle', update);
+  document.addEventListener('visibilitychange', update);
+  update();
+</script>
+</body>
+</html>

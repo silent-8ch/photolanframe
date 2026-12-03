@@ -1,0 +1,13 @@
+{
+  "name": "photowall-feed",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Image feed for the Photo Wall: serves pictures from a folder and tells the wall host which one to show.",
+  "type": "commonjs",
+  "main": "server.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

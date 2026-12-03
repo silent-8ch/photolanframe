@@ -1,0 +1,6 @@
+pictures/*
+!pictures/.gitkeep
+state.json
+state.json.tmp
+.cache/
+node_modules/

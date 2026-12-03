@@ -1,0 +1,9 @@
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcresult
+.DS_Store
+*.ipa
+*.dSYM.zip
+*.dSYM
