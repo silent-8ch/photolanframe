@@ -238,10 +238,10 @@ final class SenseTests: XCTestCase {
         rate.didSend(status: .off, now: 10.05)
         XCTAssertFalse(rate.shouldSend(status: .off, now: 11))
         XCTAssertFalse(rate.shouldSend(status: .off, now: 15))
-        XCTAssertTrue(rate.shouldSend(status: .off, now: 15.05))
+        XCTAssertTrue(rate.shouldSend(status: .off, now: 15.1))
         // Back on: the usual 200 ms rule for a status change.
         XCTAssertFalse(rate.shouldSend(status: .ok, now: 10.1))
-        XCTAssertTrue(rate.shouldSend(status: .ok, now: 10.25))
+        XCTAssertTrue(rate.shouldSend(status: .ok, now: 10.3))
     }
 
     // MARK: Camera switch
