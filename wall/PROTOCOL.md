@@ -140,6 +140,8 @@ outer rect  = (d.x - d.bezelX, d.y - d.bezelY, w + 2*d.bezelX, h + 2*d.bezelY)
 
 World bounds `B` = union of the outer rects of **all** devices (online or not).
 
+*(Superseded for photo mode by "Motion (v3)": the picture is now shrunk to fit `B`, not cropped to cover it. Arrange mode's dim preview still uses this.)*
+
 The image (`iw` × `ih` px) covers `B` (aspect-fill, centred):
 
 ```
@@ -244,7 +246,7 @@ a host ignores messages it does not know. `T = W / 1000` (wall time in seconds) 
 ```json
 {
   "view":    { "zoom": 1.0, "cx": 0.5, "cy": 0.5 },
-  "effects": { "drift": true, "transition": "fade", "overlay": "none", "mood": false, "ball": false, "audience": false },
+  "effects": { "drift": true, "transition": "fade", "overlay": "none", "mood": false, "ball": false, "clock": false },
   "tzOffsetMin": -420,
   "ball":    { "x": 50.0, "y": 40.0, "vx": 0.0, "vy": 0.0, "at": 1796155079788 },
   "image":   { "...": "as before", "at": 1796155081788 }
@@ -280,6 +282,8 @@ Host → every control socket (events, not part of state):
 - `{"type":"nav","dir":1}` – acted on by whatever is feeding pictures (the Mac feed); frames ignore it.
 
 ## View, drift and picture placement
+
+*(Superseded by "Motion (v3)", "Placement".)*
 
 This replaces the "image covers `B`" formulas; with the defaults and drift off it gives the same
 result.
@@ -433,9 +437,10 @@ An `FX` control opens the effect settings: Drift on/off, Transition (fade / wipe
 
 # Motion (v3)
 
-Replaces the `driftZoom`/`driftX`/`driftY` formulas in "View, drift and picture placement" whenever
-`effects.drift` is true. With `effects.drift` false, placement is exactly as in v2 with drift off
-(no rotation). The idle animation is unchanged.
+Replaces "The image covers `B`" in Geometry and all of "View, drift and picture placement": the
+picture is never cropped to cover the wall. It is shrunk until the whole picture fits inside `B`,
+and it is the picture that moves over the wall (drift, the view's pan), with black wherever the
+picture is not. The idle animation is unchanged.
 
 ## Ken Burns path (fresh per picture)
 
@@ -445,12 +450,11 @@ Replaces the `driftZoom`/`driftX`/`driftY` formulas in "View, drift and picture 
 Pose `k` of picture `r` (hash is the shared deterministic hash; its second argument wraps as uint32):
 
 ```
-zk(k)  = 1.15 + 0.85 * hash(r, 3k)       // 1.15 … 2.0
 cxk(k) = hash(r, 3k + 1)                 // 0 … 1, clamped below
 cyk(k) = hash(r, 3k + 2)
 ```
 
-Current pose: `zp = lerp(zk(k), zk(k+1), e)`, `cxp = lerp(cxk(k), cxk(k+1), e)`,
+Current pose (drift never zooms): `cxp = lerp(cxk(k), cxk(k+1), e)`,
 `cyp = lerp(cyk(k), cyk(k+1), e)`.
 
 ## Sway
@@ -458,32 +462,68 @@ Current pose: `zp = lerp(zk(k), zk(k+1), e)`, `cxp = lerp(cxk(k), cxk(k+1), e)`,
 ```
 θ = rad( 3.0 * sin(2π * T / 29) + 1.5 * sin(2π * T / 47 + 0.7) )     // degrees → radians
 c = cos|θ|, n = sin|θ|
-f = c + n * max(B.w, B.h) / min(B.w, B.h)                             // keeps the wall covered
 ```
+
+`|θ|` never exceeds `θM = rad(4.5)`; `cM = cos θM`, `nM = sin θM`.
+
+With `effects.drift` false there is no path and no sway: `cxp = cyp = 0.5`, `θ = 0`.
 
 ## Placement
 
 ```
-s0    = max(B.w / iw, B.h / ih)
-z     = clamp(view.zoom * zp, 1, 8) * f
-s     = s0 * z                                        // mm per image pixel
-halfW = (B.w * c + B.h * n) / (2 * iw * s)
-halfH = (B.w * n + B.h * c) / (2 * ih * s)
-cx    = (halfW >= 0.5) ? 0.5 : clamp(cxp + (view.cx - 0.5), halfW, 1 - halfW)
-cy    = (halfH >= 0.5) ? 0.5 : clamp(cyp + (view.cy - 0.5), halfH, 1 - halfH)
+s0 = drift ? min(B.w / (iw*cM + ih*nM), B.h / (iw*nM + ih*cM))   // fits at any sway angle: no size pulse
+           : min(B.w / iw, B.h / ih)                              // fits exactly
+s  = s0 * clamp(view.zoom, 1, 8)                // mm per image pixel
+pw = iw * s, ph = ih * s                        // the picture, mm
+Rx = | B.w / 2 - (pw*c + ph*n) / 2 |            // how far the picture's centre may be from B's centre
+Ry = | B.h / 2 - (pw*n + ph*c) / 2 |
+vx = clamp(cxp + (view.cx - 0.5), 0, 1)
+vy = clamp(cyp + (view.cy - 0.5), 0, 1)
+dX = (1 - 2*vx) * Rx                            // picture centre − B centre, world mm
+dY = (1 - 2*vy) * Ry
+lx =  dX * cos θ + dY * sin θ                   // the same offset along the picture's own axes
+ly = -dX * sin θ + dY * cos θ
+cx = 0.5 - lx / pw
+cy = 0.5 - ly / ph
 ```
 
 The picture point (`cx * iw`, `cy * ih`) sits at `B`'s centre, the picture is scaled by `s` mm per
 image pixel, and it is rotated by `θ` (positive = clockwise as seen by the viewer) about `B`'s
-centre. Each device maps world mm to its pixels with the same `ppm` and origin as before, so the
-rotation is about the same world point on every device.
+centre; so the picture's centre is at `B`'s centre + (`dX`, `dY`). `cx`/`cy` may be outside 0…1.
+Each device maps world mm to its pixels with the same `ppm` and origin as before. While the picture
+is smaller than `B` along an axis it travels inside `B` along it; zoomed past `B` it overflows by
+the same rule. Everything outside the picture is black.
+
+A pinch inverts this: for picture point (`u`, `v`) to sit at world (`wx`, `wy`),
+`(dX, dY) = (wx, wy) − B centre − rot_θ((u − 0.5) * pw, (v − 0.5) * ph)`, then
+`view.cx = clamp((1 − dX / Rx) / 2 − cxp + 0.5, 0, 1)` (0.5 when `Rx` is 0), likewise `view.cy`.
+
+Transitions treat each picture as the picture plus its black surround: a pixel is
+`old * (1 − a) + new * a`, with `a` from "Transitions". Videos and the shared screen are placed the
+same way (the shared screen with drift off and the default view).
+
+On the desktop host, with drift off, each picture stands at its own random spot instead of the
+centre: it places with `view.cx + hash(r, 7001) − 0.5` and `view.cy + hash(r, 7002) − 0.5` in place
+of `view.cx`, `view.cy`.
+
+Test vectors, `B = (0, 0, 300, 100)`:
+
+| picture | drift | view (zoom, cx, cy) | `s` | `cx` | `cy` |
+|---------|-------|---------------------|-----|------|------|
+| 1000 × 1000 | off | 1, 0.5, 0.5 | 0.1 | 0.5 | 0.5 |
+| 1000 × 1000 | off | 1, 0, 0.5 | 0.1 | −0.5 | 0.5 |
+| 1000 × 1000 | off | 1, 1, 0.5 | 0.1 | 1.5 | 0.5 |
+| 3000 × 500 | off | 1, 0.5, 0 | 0.1 | 0.5 | 0 |
+| 1000 × 1000 | off | 4, 0, 0.25 | 0.4 | 0.375 | 0.3125 |
+
+With drift on, a 1000 × 1000 picture has `s0 = 100 / (1000*cM + 1000*nM) = 0.09299069354730463`.
 
 ## Notes
 
 - During a transition, the outgoing and incoming pictures each use their own `r`/`image.at` path;
   `θ` is shared.
-- Pinch/pan gestures change `view` as before; the touched device's anchor maths must use the
-  displayed placement including `zp`, `cxp`, `cyp`, `θ` and `f`.
+- Pinch/pan gestures change `view`; the touched device's anchor maths must use the displayed
+  placement including `cxp`, `cyp` and `θ`.
 - Motion counts as "something moving" for the redraw rule.
 
 # Streaming (v4)
@@ -616,7 +656,7 @@ applies them and the effect appears in the stream.
   minimum 64×64; `fps` 5–60.
 - While `active`: the host captures that region with ffmpeg avfoundation (`-capture_cursor 1`),
   and in every device's render it replaces the picture with the latest captured frame placed by
-  the v2 cover formulas with drift off and the default view (no Motion v3, no sway, no gestures'
+  the "Motion (v3)" placement with drift off and the default view (fitted whole inside `B`, centred, black around it; no sway, no gestures'
   view changes, no overlays, no ripples, no ball, no mood tint) — still, level and sharp. The
   slideshow should not change the picture while sharing (the Mac feed pauses its timer).
 - `state.image` is unchanged while sharing; when `active` goes false everything resumes as before.
@@ -670,168 +710,66 @@ applies them and the effect appears in the stream.
   because stats arrived; stats ride along with the next state broadcast, and `getState` always
   returns the latest.
 
-## Camera sensing
+## Camera turn
 
-Every frame watches the room with its front camera while `state.cameras` is true, and reports the
-faces it sees. Only numbers leave the phone: never pictures.
-
-### Turning the cameras on and off
+There is no face tracking: frames never analyse the camera and nothing about it leaves the phone.
+Instead the wall can take a **camera turn**, during which every phone is a live mirror of its own
+front camera.
 
 - `state.cameras` (boolean, top-level in `state`, **default false**; a frame treats a missing field
   as false). Persisted by the host with the rest of the state.
-- Frame → host: `{"type":"setCameras","on":true|false}`. Non-boolean `on` is ignored. The host
+- Any socket → host: `{"type":"setCameras","on":true|false}`. Non-boolean `on` is ignored. The host
   updates `state.cameras` and broadcasts `state` if it changed. Works without `hello`.
-- While `cameras` is false a frame releases its camera entirely (no capture, no detection, the OS
-  camera indicator goes out) and instead sends `{"type":"sense","status":"off"}` (faces empty,
-  `hfov`/`vfov` null) once right away and then every 5 s. When it becomes true the frame starts
-  the camera again (asking for permission only if it has never asked) and reports as below.
-- The camera is only started once the frame has received a `state` with `cameras: true`; a frame
-  that has not heard from the host keeps it off.
+- While `cameras` is true and the frame is in photo mode, it shows its own front camera's live
+  preview instead of everything it would otherwise show in photo mode (picture or stream, overlays,
+  ball, clock, ripples, mood tint): full screen, filling the screen (aspect-fill, centred, cropped),
+  upright in the interface orientation as mounted, and mirrored like a mirror. Brightness dimming
+  still applies. Arrange mode, dialogs and the debug HUD are drawn on top as usual.
+- The video never leaves the phone: no capture is stored or sent.
+- A frame asks for camera permission the first time it is needed, only then. A frame with no front
+  camera, no permission, or a camera error keeps showing what it showed before (picture or stream).
+- While `cameras` is false a frame releases its camera entirely (the OS camera indicator goes out).
+  The camera is only started once the frame has received a `state` with `cameras: true`.
+- Android below 5.0 uses the old `android.hardware.Camera` API; 5.0+ uses CameraX or camera2.
+- The desktop host's renders (stream and web frames) ignore `cameras`: a web frame keeps showing
+  the picture.
+- The Mac feed owns the timing (server README, "Camera turn"): it sends `setCameras` true at the
+  start of a turn and false at its end, and false whenever it connects to a host.
 
-### Frame → host
-
-About 5 times a second (at most one per 200 ms), on the control channel, after `hello`:
-
-```json
-{"type":"sense","status":"ok","hfov":62.0,"vfov":48.0,
- "faces":[{"x":0.41,"y":0.30,"w":0.12,"h":0.16,"ax":-3.6,"ay":-7.9,"aw":7.6,"yaw":12.0,"roll":-2.0}]}
-```
-
-- `status`: `ok` | `noPermission` (camera permission refused) | `noCamera` (no front camera) |
-  `error` (camera or detector failed) | `off` (`state.cameras` is false). Anything but `ok` has `faces` empty and `hfov`/`vfov` null.
-  A frame whose camera is not `ok` still sends one `sense` every 5 s so the page can show why.
-- Axes are the device's **interface axes as mounted**: `+x` toward the right of the upright UI as
-  the viewer sees it, `+y` toward its bottom (the same axes as the device's screen rect in world
-  mm, so no rotation term is needed). The frame converts the camera image into these axes,
-  including the front camera's mirroring: a person who steps to the viewer's right moves toward `+x`.
-- `hfov`, `vfov`: the camera's field of view in degrees along `+x` and `+y` for the analysed image.
-- Per face (at most 8, largest first): `x`,`y`,`w`,`h` the box, normalised 0–1 in those axes;
-  `ax`,`ay` the angle in degrees from the camera's axis to the box centre, positive toward `+x`/`+y`:
-  `ax = atan((x + w/2 − 0.5) · 2 · tan(hfov/2))`, `ay` the same with `y`, `h`, `vfov`;
-  `aw` the face's angular width: `aw = 2 · atan(w · tan(hfov/2))`;
-  `yaw`, `roll` head angles in degrees from the detector, or null when it gives none.
-- The detector: Android ML Kit face detection, iOS Vision face rectangles.
-
-### Host
-
-| type         | from        | effect |
-|--------------|-------------|--------|
-| `sense`      | a device (after `hello`) | Validated and forwarded to watching sockets as below. Max 8 per second per socket; extra ones are dropped. Not part of `state`, not persisted. Ignored before `hello`. |
-| `setCameras` | any socket  | `{"type":"setCameras","on":<bool>}`: sets `state.cameras` (see above). |
-| `watchSense` | any socket  | `{"type":"watchSense","on":true}` starts forwarding every device's `sense` to this socket; `false` stops it. Works without `hello`. |
-
-Forwarded (host → watching sockets only):
-
-```json
-{"type":"sense","id":"<device id>","at":<host ms received>,"status":"ok","hfov":62.0,"vfov":48.0,"faces":[...]}
-```
-
-Validation: unknown `status` → `error`; `hfov`/`vfov` kept only in 1–179 (else null); faces beyond 8
-dropped; a face without finite `x`,`y`,`w`,`h` is dropped; `x`,`y` clamped 0–1, `w`,`h` 0–1;
-`ax`,`ay` clamped ±90; `aw` 0–180; `yaw`,`roll` clamped ±180 or null.
-
-### Where each camera is (for the page)
-
-In world mm, the camera of device `d` (screen rect `(d.x, d.y, w, h)` as in Geometry) is assumed to
-sit in the middle of the bezel along the device's natural top edge:
-
-| rotation | camera point                                  |
-|----------|-----------------------------------------------|
-| 0        | `(d.x + w/2,           d.y − d.bezelY/2)`     |
-| 90       | `(d.x + w + d.bezelX/2, d.y + h/2)`           |
-| 180      | `(d.x + w/2,           d.y + h + d.bezelY/2)` |
-| 270      | `(d.x − d.bezelX/2,    d.y + h/2)`            |
-
-A face's ray leaves that point in direction `(tan ax, tan ay, 1)` (world x, world y, out of the wall
-into the room). With rays from two or more devices the person is the point closest to all of them
-(least squares); with one ray the distance along it is `75 mm / tan(aw/2)` (a face ~150 mm wide).
-
-### Audience (desktop host)
-
-- `effects.audience` (boolean, default false; set with `setEffects`, persisted with the other effects).
-  Frames that render locally ignore it and keep showing the picture.
-- While on, the stream host draws a cartoon audience instead of the picture (overlays, ripples and
-  the mood tint still apply): each device's screen rect is split into roughly square cells, one face
-  per cell, its look fixed by the device's `order` and the cell index.
-- The host locates the person exactly as above (largest face per fresh `ok` camera, least squares,
-  single-ray fallback), eases the position with a 0.15 s time constant and faces turn toward / away
-  from them with a 0.4 s time constant. Each eye's pupil moves toward the person by the sine of the
-  angle between straight out of the wall and the line from that eye to them; with nobody in view the
-  faces look around slowly. Every face blinks every 4–7 s.
-
-
-## Tilt and calibration
+## Tilt
 
 The wall may lean back (e.g. standing on a table). Everything above stays in the wall's own frame
-(x right, y down the wall, z out of the wall into the room); tilt and calibration only refine it.
+(x right, y down the wall, z out of the wall into the room); tilt only refines it.
 
-### Gravity (tilt)
-
-- `sense` gains `"gravity": [gx, gy, gz]`: the accelerometer's gravity in m/s² in the device's
-  interface axes as mounted (`+x` right, `+y` down the screen, `+z` out of the screen toward the
-  viewer), averaged over the last ~0.5 s; null when unavailable. It points toward the ground: a
-  device standing upright gives about `[0, 9.8, 0]`; one leaning back by θ gives about
-  `[0, 9.8·cos θ, −9.8·sin θ]`.
+- Frame → host, once a second after `hello`: `{"type":"sense","gravity":[gx, gy, gz]}`: the
+  accelerometer's gravity in m/s² in the device's interface axes as mounted (`+x` right, `+y` down
+  the screen, `+z` out of the screen toward the viewer), averaged over the last ~0.5 s; null when
+  unavailable. It points toward the ground: a device standing upright gives about `[0, 9.8, 0]`;
+  one leaning back by θ gives about `[0, 9.8·cos θ, −9.8·sin θ]`. `sense` carries nothing else; a
+  host ignores any other field in it.
   - Android: `Sensor.TYPE_GRAVITY` if present, else low-passed `TYPE_ACCELEROMETER`. Android's
     sensor axes are the natural portrait axes with `+y` toward the top and `+z` out of the screen,
     and report the reaction (pointing up): negate, flip `y`, then rotate by `rotation` into the
     interface axes.
   - iOS: `CMMotionManager.gravity` (in g, ×9.81; its axes have `+y` toward the top and `+z` out of
     the screen, and gravity already points down): flip `y`, then rotate into the interface axes.
-- The host validates it (three finite numbers with length 2–20, else null), forwards it with the
-  rest of `sense`, and works out the wall's **down** direction: the unit average of the fresh
-  (≤ 2 s) gravity vectors of all devices. Its tilt (degrees leaning back) is
-  `atan2(−down.z, down.y)`. State gains `"tilt": {"down": [x, y, z], "deg": 12.3}` or null when no
-  device reports gravity; it rides along with the next state like device stats (no extra broadcast).
+- The host validates it (three finite numbers with length 2–20, else null; at most 8 `sense` per
+  second per socket, extra ones dropped; ignored before `hello`) and works out the wall's **down**
+  direction: the unit average of the fresh (≤ 3 s) gravity vectors of all devices. Its tilt (degrees
+  leaning back) is `atan2(−down.z, down.y)`. State gains `"tilt": {"down": [x, y, z], "deg": 12.3}`
+  or null when no device reports gravity; it rides along with the next state like device stats (no
+  extra broadcast). `sense` is not forwarded to anyone.
 
-### Camera calibration
-
-Corrections per camera, learnt by a guided capture on the Mac page and persisted by the host:
-
-```json
-"calibration": {
-  "faceScale": 1.06,
-  "cameras": { "<device id>": { "a": 0.97, "b": 0.012, "dy": -1.8 } },
-  "at": 1796155079788
-}
-```
-
-- Applied to every face before locating the person: `tan(ax') = a · tan(ax) + b`,
-  `ay' = ay + dy`; the single-ray distance is multiplied by `faceScale`. A camera without an entry
-  uses `a = 1, b = 0, dy = 0`; no calibration means `faceScale = 1`. The host and the Mac page apply
-  the same corrections (the page reads `calibration` from `state`).
-- Capture (any socket, usually the Mac feed):
-  - `{"type":"calibrate","step":"centre"|"left"|"right","distanceMm":1500}`: the person stands
-    `distanceMm` straight out from the wall (500–6000), with their face level with the wall's centre
-    (`centre`), lined up with the wall's left outer edge (`left`), or its right edge (`right`). The
-    host collects the largest face of every fresh `ok` camera for the next 2 s and averages per camera.
-    The true point is `P = (B.centerX, ·, distanceMm)` for `centre`, `B.left` / `B.right` for the
-    others; `y` is unknown. It replies to that socket
-    `{"type":"calibration","step":"centre","cameras":N,"samples":M}` (N cameras that saw a face) or
-    `{"type":"calibration","step":"centre","error":"no camera saw a face"}`. A step captured again
-    replaces the earlier capture.
-  - `{"type":"calibrate","action":"finish"}`: fits and stores the corrections from the captured
-    steps, persists, broadcasts state; replies `{"type":"calibration","done":true}` or
-    `{"type":"calibration","error":"..."}` (needs `centre`).
-    - Per camera, over the captured steps it saw: the true horizontal angle
-      `tx = atan((P.x − cam.x) / P.z)`; fit `tan(tx) = a · tan(ax) + b` by least squares (with only
-      one step: `a = 1`, `b = tan(tx) − tan(ax)`); keep `a` in 0.5–2 and `b` in ±0.5.
-    - `dy`: from the `centre` step, the person's `y` is the average over cameras of
-      `cam.y + P.z · tan(ay)`; each camera's `dy = atan((y − cam.y) / P.z) − ay` (degrees, ±20).
-    - `faceScale`: the average over all captures of true distance (camera to `P` with that `y`) ÷
-      `75 / tan(aw/2)`; kept in 0.5–2.
-  - `{"type":"calibrate","action":"reset"}`: removes the calibration, persists, broadcasts state.
-  - Captures in progress are discarded when the host restarts; calibration is in `state` (null when
-    none) and persisted.
+Removed: face reports in `sense`, `watchSense`, `calibrate` / `calibration` (message and state
+field) and `effects.audience`. A host ignores them if an older client still sends them.
 
 ## 3D window (desktop host)
 
 - `effects.window` (boolean, default false; persisted). While on, the stream host draws a 3D scene
-  seen through the wall as if it were a window, instead of the picture or the audience (`window`
-  wins over `audience`). Overlays, ripples and the mood tint still apply. Frames that render locally
-  ignore it.
-- Eye point `E`: the located person (calibrated), eased as for the audience; with nobody in view a
-  default eye 1.5 m out from the wall's centre that drifts slowly, so the scene still has depth.
+  seen through the wall as if it were a window, instead of the picture. Overlays, ripples and the
+  mood tint still apply. Frames that render locally ignore it.
+- Eye point `E`: 1.5 m out from the wall's centre, drifting slowly, so the scene has depth. (There
+  is no head tracking.)
 - Off-axis projection onto the wall plane `z = 0`: a scene point `Q` (wall frame, `Q.z < E.z`) is
   drawn at `E + (Q − E) · E.z / (E.z − Q.z)` (its x, y in world mm), then into each device's pixels as
   everywhere else. Polygons are filled back to front (painter's order by distance from `E`).
@@ -859,3 +797,290 @@ slice as JPEGs rendered by the desktop host. Needs streaming (ffmpeg) on; off wi
 - `GET /nav?id=&dir=1|-1` – a swipe (≥ 15 mm within 600 ms, |dx| > 2|dy|): left → `1`, right → `-1`.
 - A browser that asks for nothing for 10 s is dropped and its device goes offline. Live sessions
   are kept alive with `ping` every 5 s.
+
+# Chimes (v5)
+
+Westminster Quarters played by the whole wall at once, in four-part harmony: on every note of the
+tune every app frame (Android and iOS; not web frames, not the desktop host) strikes at the same
+shared wall time, each playing its own voice of the chord, so together the phones sound the
+harmonized tune.
+
+## State
+
+```json
+"chimes": { "on": false, "volume": 0.6 }
+```
+
+- Top-level in `state`. Defaults when missing: `on` false, `volume` 0.6. `volume` 0–1 multiplies
+  the device's own media volume. Persisted by the host.
+
+## Messages
+
+Frame (or feed) → host:
+
+| type         | fields                     | effect |
+|--------------|----------------------------|--------|
+| `setChimes`  | any of `on` (bool), `volume` (number) | Updates those fields (`volume` clamped 0–1, invalid values ignored), broadcasts state if changed. Works without `hello`. |
+| `chimeNow`   | –                          | Host plays the full hour chime (quarter 4) with strikes for the current local hour, now, whether `on` is true or not. Max 1 per 10 s per socket. Works without `hello`. |
+
+Host → every control socket (event, not part of state):
+
+```json
+{"type":"chime","at":1796340600000,"volume":0.6,"players":["<id>","<id>"],
+ "notes":[{"voice":0,"hz":415.30,"t":0,"hour":false},{"voice":1,"hz":164.81,"t":0,"hour":false}, ...]}
+```
+
+- `at`: host wall time (ms) of the first note. `t`: ms after `at`. `voice`: 0–3. `hz`: the
+  pitch, 20–2000. `hour`: true for hour strikes (longer bell, see below).
+- `players`: ids of the online app frames (`platform` `android` or `ios`) whose device has
+  `chimes` true, sorted by `order` (then id). With `n` players, a frame at index `i` plays every note whose voice `v` has
+  `v mod n == i` when `n ≤ 4`; when `n > 4`, the frame at index `i` plays voice `i mod 4`
+  (voices are doubled). A frame not in `players` plays nothing. No players → no event.
+- A frame plays each of its notes at wall time `at + t` (using its wall-time offset, as for
+  streams). Notes already more than 200 ms late are skipped.
+
+## Muting one device
+
+- Each device in `state.devices` carries `"chimes": <bool>` (default true; a missing field means
+  true). Persisted with the device.
+- `setDevice` accepts `chimes` (boolean) alongside its other fields; non-boolean is ignored.
+- A device with `chimes` false is left out of `players`, so the other frames cover all voices.
+  Frames need no change for this: the host decides the players.
+
+## When the host chimes
+
+- Automatically while `chimes.on`, at every quarter hour of the host's local time
+  (`tzOffsetMin`): minute 15 → quarter 1, 30 → 2, 45 → 3, 00 → 4 plus the hour strikes.
+  There is no silent period: it chimes around the clock.
+- The event is broadcast 1500 ms before `at`, and `at` is the exact quarter boundary.
+- `chimeNow`: `at` = host now + 1500 ms, quarter 4 plus strikes for the current local hour.
+
+## The tune
+
+Melody bells (E major):
+
+| bell | note | Hz |
+|------|------|--------|
+| 0    | G♯4  | 415.30 |
+| 1    | F♯4  | 369.99 |
+| 2    | E4   | 329.63 |
+| 3    | B3   | 246.94 |
+
+Changes (bell numbers):
+
+1. 0 1 2 3
+2. 2 0 1 3
+3. 2 1 0 2
+4. 0 2 1 3
+5. 3 1 0 2
+
+Quarter 1 plays change 1; quarter 2: 2, 3; quarter 3: 4, 5, 1; quarter 4: 2, 3, 4, 5.
+
+Timing: notes of a change are 750 ms apart; the next change starts 1500 ms after the last note
+of the previous one. Hour strikes: `h12` times (12-hour clock, 12 for noon/midnight), the first
+3000 ms after the last note of the last change, then every 2500 ms.
+
+## The harmony
+
+Every melody note is one chord of four notes, all with the same `t`:
+
+- voice 0: the melody bell itself;
+- voices 1, 2, 3: from the chord chosen for that note, in this table (Hz). No voice goes below
+  B3 (246.94 Hz), the lowest melody bell: low notes sound muddy on small phone speakers, so the
+  bass (voice 1) and any other chord note that would fall lower is written an octave or more up:
+
+| melody note | position in its change | chord | voice 1 (bass) | voice 2 | voice 3 |
+|-------------|------------------------|-------|----------------|---------|---------|
+| G♯4 | any       | E major (I)  | E4 329.63  | B3 246.94 | E4 329.63 |
+| F♯4 | any       | B major (V)  | B3 246.94 | D♯4 311.13 | B3 246.94 |
+| E4  | last      | E major (I)  | E4 329.63  | G♯4 415.30 | B3 246.94 |
+| E4  | not last  | A major (IV) | A4 440.00 | C♯4 277.18 | A4 440.00 |
+| B3  | last      | B major (V)  | B3 246.94 | F♯4 369.99 | D♯4 311.13 |
+| B3  | not last  | E major (I)  | E4 329.63  | G♯4 415.30 | E4 329.63 |
+
+Hour strikes are an E major chord, all four voices at once, `hour: true`:
+voice 0 E4 329.63, voice 1 E4 329.63, voice 2 G♯4 415.30, voice 3 B3 246.94.
+
+## The sound (identical on both platforms)
+
+A plain sine wave per note, mono, 44 100 Hz, 3.0 s long (5.0 s for hour notes). For a note of
+frequency `f`, sample `i` (`t = i / 44100`):
+
+```
+s(t) = 0.5 · volume · A(t) · e^(−t / D) · sin(2π · f · t)
+```
+
+- `A(t)`: 10 ms linear attack (0 → 1), then 1; and a 50 ms linear fade to 0 at the very end.
+- `D` = 0.8 s (1.6 s for hour notes).
+- `volume` is the event's `volume`. The 0.5 keeps four overlapping notes on one phone below
+  clipping and keeps small speakers from buzzing. Overlapping notes are mixed (summed, clipped
+  to ±1). Sounds may be cached per (`hz`, `hour`) at volume 1 and scaled when played.
+
+## Playing in sync
+
+A note must come out of the speaker at its wall time, not merely be handed to the audio system
+then. Each frame compensates for its own output latency:
+
+- **Android:** keep one `AudioTrack` (streaming mode) running from shortly before the first note
+  until the last note has finished. Map frame positions to time with `AudioTrack.getTimestamp`
+  (`framePosition` ↔ `nanoTime`) and write each note into the stream at the frame that will be
+  presented at its wall time. Until a timestamp is available, use
+  `AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER`-based latency or 100 ms as an estimate, and
+  refine once it is.
+- **iOS:** schedule each buffer at an `AVAudioTime` host time equal to the note's wall time
+  minus `AVAudioSession.outputLatency` minus `ioBufferDuration`.
+- Notes whose sound would start more than 200 ms late are skipped.
+
+# Clock (v6)
+
+A very small digital clock that bounces around the wall, DVD-logo style, changing colour on every
+bounce. Like the ball it only ever travels over screens: it never spends time in a bezel or a gap
+between devices. The host owns the motion; frames only draw.
+
+## State and messages
+
+```json
+"effects": { "...": "as before", "clock": false },
+"clock":   { "x": 50.0, "y": 40.0, "vx": 4.330127018922194, "vy": 2.5, "at": 1796155079788, "n": 0 }
+```
+
+- `effects.clock`: boolean, default false (also what a frame assumes when it is missing).
+  Persisted by the host with the other effects. `setEffects` accepts `clock` (true/false; anything
+  else is ignored).
+- `clock` (top-level in `state`) is non-null exactly when `effects.clock` is true; a frame treats a
+  missing `clock` as null and draws nothing. It is not persisted. It is one straight segment of the
+  motion: the **centre of the plate** was at (`x`,`y`) world mm moving at (`vx`,`vy`) mm/s at host
+  time `at` (ms); `n` is the number of bounces so far (a 64-bit integer).
+- There is no on-device control; it is switched from the Mac feed's control page
+  (`POST /api/effects` with `{"clock": true|false}`).
+
+## The time shown
+
+```
+m      = floor((W + tzOffsetMin * 60000) / 60000)     // local minutes since the epoch
+minute = m mod 60
+h24    = floor(m / 60) mod 24
+h12    = 12 if h24 mod 12 == 0, else h24 mod 12
+```
+
+(`mod` is the non-negative remainder.) The text is `h12` without a leading zero, a colon, then
+`minute` as two digits: `9:41`, `12:05`. The colon does not blink.
+
+## Size and layout
+
+All in world mm. The clock is the same physical size on every wall:
+
+```
+H  = 5                      // digit height
+Wd = 0.5  * H               // digit width
+t  = 0.12 * H               // segment thickness; the colon is t wide
+g  = 0.2  * H               // gap between neighbouring glyphs
+p  = 0.15 * H               // plate padding
+Pw = 4 * Wd + t + 4 * g + 2 * p        // plate size: always room for four digits
+Ph = H + 2 * p
+```
+
+So `Wd` = 2.5, `t` = 0.6, `g` = 1, `p` = 0.75, `Pw` = 16.1, `Ph` = 6.5.
+
+The **plate** is the rect (`left`, `top`, `Pw`, `Ph`) (see Motion), filled black at alpha 0.45.
+The glyphs (3 or 4 digits and the colon, `g` between neighbours) form a row
+`n * Wd + t + n * g` wide (`n` = number of digits) and `H` high, centred in the plate.
+
+Each digit is a cell `Wd × H` made of up to seven filled, axis-aligned rects (x right, y down,
+relative to the cell's top-left):
+
+| segment | x        | y             | w    | h     |
+|---------|----------|---------------|------|-------|
+| a       | 0        | 0             | Wd   | t     |
+| b       | Wd − t   | 0             | t    | H / 2 |
+| c       | Wd − t   | H / 2         | t    | H / 2 |
+| d       | 0        | H − t         | Wd   | t     |
+| e       | 0        | H / 2         | t    | H / 2 |
+| f       | 0        | 0             | t    | H / 2 |
+| g       | 0        | H / 2 − t / 2 | Wd   | t     |
+
+| digit | segments | digit | segments |
+|-------|----------|-------|----------|
+| 0     | abcdef   | 5     | acdfg    |
+| 1     | bc       | 6     | acdefg   |
+| 2     | abdeg    | 7     | abc      |
+| 3     | abcdg    | 8     | abcdefg  |
+| 4     | bcfg     | 9     | abcdfg   |
+
+The colon is a cell `t × H` with two `t × t` squares, their tops at `0.3 * H − t / 2` and
+`0.7 * H − t / 2`. Segments and colon are drawn fully opaque in the clock colour (see Motion).
+
+## Motion (frames)
+
+With `τ = max(0, (W − at) / 1000)`:
+
+```
+centre = (x + vx * τ, y + vy * τ)                    // no drag
+plate  = (centre.x − Pw / 2, centre.y − Ph / 2, Pw, Ph)
+colour = device palette[n mod 10]                    // the ten device colours, 0-based
+```
+
+Frames never bounce or clip the clock themselves; they draw it wherever the segment puts it (the
+part over a bezel is simply not on any screen).
+
+## Motion (host)
+
+Speed is constant, a slow 5 mm/s at a fixed 30° from horizontal: `|vx| = VX = 5 * cos 30° =
+4.330127018922194`, `|vy| = VY = 2.5` mm/s. Only the signs ever change, so the path keeps that
+angle and works its way across the frames. `hx = Pw / 2 = 8.05`, `hy = Ph / 2 = 3.25`.
+
+- **Screens** are the screen rects of the online devices (of all devices when none is online),
+  the same set the ball uses.
+- **Fitting point** nearest to a point `q`: over all screens, the closest point to `q` in the
+  screen rect inset by `hx` horizontally and `hy` vertically (an inset never goes past the
+  screen's middle).
+- **Turning on**: centre = the fitting point nearest `B`'s centre, velocity (+VX, +VY), `n` = 0,
+  `at` = now.
+- **Next event** of a segment, with `S` the screen the centre is on (on a shared edge, the one it
+  is moving into). For each axis, with `e` = the edge of `S` the centre is moving toward:
+  - `τe` = the time the centre reaches `e`, and `c` = its other coordinate at `τe`.
+  - If another screen lies beyond `e` with `c` inside its span on the other axis (take the
+    nearest; overlapping screens do not count), the event is a **crossing** at `τe`: the centre
+    jumps to that screen's facing edge, velocity and `n` unchanged.
+  - Otherwise the event is a **bounce** at the time the centre reaches `e` inset by `hx` (x axis)
+    or `hy` (y axis), never past the screen's middle: that axis's velocity is negated and `n`
+    increases by 1.
+
+  The earlier of the two axes' events happens: the host starts a new segment there, `at` = the
+  event's host time (rounded to a millisecond), and broadcasts state.
+- **Layout changes**: whenever the screens or `B` change (a device moved, calibrated, rotated,
+  added, forgotten, gone on- or offline), if the centre is no longer on a screen, it is moved to the nearest fitting point; velocity and `n` are kept.
+- With no screens at all the clock sits at `B`'s centre (or 0,0), at rest, until one appears.
+- Clock events are not written to disk; they do not count as a change to persisted state.
+
+## Drawing
+
+Photo mode only, over the picture or the idle animation. Draw order becomes: picture (or idle
+animation) with transition → ball → **clock** → overlay → ripples → mood tint. World → device
+pixels uses the same `ppm` and device origin as the overlays (the clock ignores `view`, drift and
+sway, like the overlays). While the clock is on it counts as "something moving" for the redraw
+rule. The stream host draws it into every device's stream and the web frames get it from there.
+
+## Test vectors
+
+Time text, from `W` and `tzOffsetMin`:
+
+| W             | tzOffsetMin | text  |
+|---------------|-------------|-------|
+| 0             | 0           | 12:00 |
+| 1796155079788 | −420        | 12:57 |
+| 1796155079788 | 330         | 1:27  |
+| 1796198400000 | 0           | 8:00  |
+| 1796200259999 | −60         | 7:30  |
+| −60000        | 0           | 11:59 |
+
+Host motion, two screens A = (0, 0, 60, 100) and C = (70, 0, 60, 100) (a 10 mm gap), with
+`hx` = 8.05, `hy` = 3.25 and `VX` = 4.330127018922194:
+
+- From centre (50, 50), velocity (VX, 2.5), `at` = 0: the centre reaches A's right edge (x = 60) at
+  τ = 10/VX = 2.309401… s with y = 55.773502…; C is beyond, so it crosses: new segment
+  (70, 55.773502…, VX, 2.5), `at` = 2309, `n` = 0.
+- From centre (100, 50), velocity (VX, 2.5), `at` = 0: C's right edge has nothing beyond it, so it
+  would bounce at x = 130 − 8.05 = 121.95, τ = 21.95/VX = 5.069135… s; the bottom bounce is at
+  y = 100 − 3.25 = 96.75, τ = 18.7 s. The x bounce comes first: new segment
+  (121.95, 62.672838…, −VX, 2.5), `at` = 5069, `n` = 1.

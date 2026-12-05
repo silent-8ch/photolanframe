@@ -20,10 +20,12 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     private var effects = Effects()
     private var ball: Ball? = null
     private var ballSeq = 0L
+    private var clockSeg: ClockSegment? = null
+    private var clockSeq = 0L
     private var audio = AudioState()
     private var screen = ScreenState()
-    private var calibration: Calibration? = null
     private var cameras = false
+    private var chimes = ChimeSettings()
 
     data class StoredImage(
         val rev: Long, val width: Int, val height: Int, val url: String,
@@ -37,25 +39,28 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     @Synchronized fun effects(): Effects = effects
     @Synchronized fun ball(): Ball? = ball
     @Synchronized fun ballSeq(): Long = ballSeq
+    @Synchronized fun clockSegment(): ClockSegment? = clockSeg
+    @Synchronized fun clockSeq(): Long = clockSeq
     @Synchronized fun audio(): AudioState = audio
     @Synchronized fun screen(): ScreenState = screen
-    @Synchronized fun calibration(): Calibration? = calibration
     @Synchronized fun cameras(): Boolean = cameras
+    @Synchronized fun chimes(): ChimeSettings = chimes
+
+    /** `setChimes`: the valid fields of [p] (volume already clamped). */
+    @Synchronized
+    fun setChimes(p: ChimesPatch): Boolean {
+        val c = p.applyTo(chimes)
+        if (c == chimes) return false
+        chimes = c
+        rev++
+        return true
+    }
 
     /** `setCameras`. */
     @Synchronized
     fun setCameras(on: Boolean): Boolean {
         if (on == cameras) return false
         cameras = on
-        rev++
-        return true
-    }
-
-    /** Stores (or with null removes) the camera calibration. */
-    @Synchronized
-    fun setCalibration(c: Calibration?): Boolean {
-        if (c == calibration) return false
-        calibration = c
         rev++
         return true
     }
@@ -99,14 +104,59 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     /** The screens the ball travels over (BallTrack.screens). */
     private fun ballScreens(): List<RectD> = BallTrack.screens(devices.values)
 
-    /** Call after any device change: if the ball's screens changed, it is put back on the nearest screen, at rest. */
-    private fun boundsMayHaveChanged(before: List<RectD>) {
-        val b = ball ?: return
-        val after = ballScreens()
+    /** What the ball and the clock travel over: the screens and B. */
+    private data class Layout(val screens: List<RectD>, val bounds: RectD?)
+
+    private fun layout(): Layout = Layout(ballScreens(), bounds())
+
+    /**
+     * Call after any device change: if the ball's screens changed, it is put back on the nearest screen, at rest;
+     * if the screens or B changed, the clock is re-fitted (velocity and bounce count kept).
+     */
+    private fun boundsMayHaveChanged(before: Layout) {
+        val after = layout()
         if (after == before) return
         val now = clock().toDouble()
-        ball = restingBall(BallPhysics.posX(b, now), BallPhysics.posY(b, now), after, now)
-        ballSeq++
+        val b = ball
+        if (b != null && after.screens != before.screens) {
+            ball = restingBall(BallPhysics.posX(b, now), BallPhysics.posY(b, now), after.screens, now)
+            ballSeq++
+        }
+        val c = clockSeg
+        if (c != null) {
+            val size = ClockFace.SIZE
+            clockSeg = ClockTrack.refit(c, after.bounds, after.screens, size.hx, size.hy, now)
+            clockSeq++
+        }
+    }
+
+    /** The clock's first segment (PROTOCOL.md, "Motion (host)", turning on). */
+    private fun startClock(): ClockSegment {
+        val size = ClockFace.SIZE
+        return ClockTrack.start(bounds(), ballScreens(), size.hx, size.hy, clock().toDouble())
+    }
+
+    /** The clock's next crossing or bounce to schedule, or null (clock off, no screen, or at rest). */
+    @Synchronized
+    fun nextClockEvent(): PendingBounce? {
+        val c = clockSeg ?: return null
+        val size = ClockFace.SIZE
+        val e = ClockTrack.next(c, ballScreens(), size.hx, size.hy) ?: return null
+        return PendingBounce(clockSeq, c.at + e.tau * 1000.0)
+    }
+
+    /** Starts the segment after the event if the clock is still on segment [seq]. Not a change to persisted state. */
+    @Synchronized
+    fun applyClockEvent(seq: Long): Boolean {
+        val c = clockSeg ?: return false
+        if (seq != clockSeq) return false
+        val size = ClockFace.SIZE
+        val screens = ballScreens()
+        val e = ClockTrack.next(c, screens, size.hx, size.hy) ?: return false
+        clockSeg = ClockTrack.apply(c, e, screens, size.hx, size.hy)
+        clockSeq++
+        rev++
+        return true
     }
 
     /** At rest at the closest point to (x, y) that is on a screen; the centre of B without screens. */
@@ -142,6 +192,10 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
             } else {
                 null
             }
+        }
+        if (e.clock != effects.clock) {
+            clockSeq++
+            clockSeg = if (e.clock) startClock() else null
         }
         effects = e
         rev++
@@ -205,7 +259,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     /** Registers or refreshes a device and marks it online. Always counts as a change. */
     @Synchronized
     fun hello(h: Hello): Device {
-        val before = ballScreens()
+        val before = layout()
         val old = devices[h.id]
         val d = if (old != null) {
             old.copy(
@@ -241,7 +295,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
         val old = devices[id] ?: return false
         val new = f(old)
         if (new == old) return false
-        val before = ballScreens()
+        val before = layout()
         devices[id] = new
         rev++
         boundsMayHaveChanged(before)
@@ -266,13 +320,16 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     }
 
     @Synchronized
-    fun setDevice(id: String, scale: Double?, bezelX: Double?, bezelY: Double?, rotation: Int? = null): Boolean =
+    fun setDevice(
+        id: String, scale: Double?, bezelX: Double?, bezelY: Double?, rotation: Int? = null, chimes: Boolean? = null
+    ): Boolean =
         replace(id) {
             // Calibration fields apply to the device as it is now; a rotation in the same message is applied after.
             val calibrated = it.copy(
                 scale = if (scale == null || scale.isNaN()) it.scale else Limits.scale(scale),
                 bezelX = if (bezelX == null || bezelX.isNaN()) it.bezelX else Limits.bezel(bezelX),
-                bezelY = if (bezelY == null || bezelY.isNaN()) it.bezelY else Limits.bezel(bezelY)
+                bezelY = if (bezelY == null || bezelY.isNaN()) it.bezelY else Limits.bezel(bezelY),
+                chimes = chimes ?: it.chimes
             )
             if (rotation == null || !Rotation.isValid(rotation)) calibrated else rotate(calibrated, rotation)
         }
@@ -311,7 +368,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     fun forget(id: String): ForgetResult {
         val d = devices[id] ?: return ForgetResult.NOT_FOUND
         if (d.online) return ForgetResult.ONLINE
-        val before = ballScreens()
+        val before = layout()
         devices.remove(id)
         rev++
         boundsMayHaveChanged(before)
@@ -351,7 +408,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
         val img = image?.let { ImageInfo(it.rev, it.width, it.height, imagePort, it.url, it.at, it.kind, it.durationMs) }
         return WallState(
             rev, mode, brightness, img, devices.values.sortedBy { it.order }, view, effects, tzOffsetMin, ball,
-            calibration = calibration, cameras = cameras
+            cameras = cameras, chimes = chimes, clock = clockSeg
         )
     }
 
@@ -370,13 +427,13 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
         val arr = JSONArray()
         for (d in devices.values) arr.put(Protocol.deviceToJson(d, includeOnline = false))
         o.put("devices", arr)
-        // the ball itself is not persisted, only whether it is on
+        // the ball and the clock themselves are not persisted, only whether they are on
         o.put("view", Protocol.viewToJson(view))
         o.put("effects", Protocol.effectsToJson(effects))
         o.put("audio", Protocol.audioToJson(audio))
         o.put("screen", ScreenMath.toJson(screen.copy(active = false))) // sharing never resumes by itself
-        calibration?.let { o.put("calibration", CalibrationMath.toJson(it)) }
         o.put("cameras", cameras)
+        o.put("chimes", Chimes.settingsToJson(chimes))
         return o.toString()
     }
 
@@ -418,12 +475,13 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
                 s.audio = o.optJSONObject("audio")?.let { Protocol.decodeAudio(it, AudioState()) } ?: AudioState()
                 s.screen = (o.optJSONObject("screen")?.let { ScreenMath.patch(ScreenState(), it) } ?: ScreenState())
                     .let { ScreenMath.clamp(it, emptyList()).copy(active = false) }
-                s.calibration = CalibrationMath.fromJson(o.optJSONObject("calibration"))
                 s.cameras = o.opt("cameras") == true
+                s.chimes = Chimes.decodeSettings(o.optJSONObject("chimes"))
                 if (s.effects.ball) {
                     val b = s.bounds()
                     s.ball = s.restingBall(b?.centerX ?: 0.0, b?.centerY ?: 0.0, s.ballScreens(), clock().toDouble())
                 }
+                if (s.effects.clock) s.clockSeg = s.startClock()
             } catch (e: Exception) {
                 return HostState(clock)
             }

@@ -11,7 +11,7 @@ const EFFECT_FIELDS = {
   transition: TRANSITIONS,
   overlay: OVERLAYS,
   ball: 'boolean',
-  audience: 'boolean',
+  clock: 'boolean',
   window: 'boolean',
 };
 const BRIGHTNESS = { min: 0.05, max: 1 };
@@ -20,7 +20,7 @@ const ZOOM = { min: 1, max: 8 };
 const fail = (error) => ({ error });
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 
-/** `{drift?, transition?, overlay?, ball?, audience?, window?}` -> a `setEffects` message. */
+/** `{drift?, transition?, overlay?, ball?, clock?, window?}` -> a `setEffects` message. */
 function validateEffects(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
   const message = { type: 'setEffects' };
@@ -61,24 +61,83 @@ function validateBrightness(body) {
   return { message: { type: 'setBrightness', value } };
 }
 
-/** `{on}` -> a `setCameras` message (PROTOCOL.md, "Turning the cameras on and off"). */
+/** `{on}` -> `{ on }`: whether the slideshow takes camera turns (PROTOCOL.md, "Camera turn"). */
 function validateCameras(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
   for (const field of Object.keys(body)) {
     if (field !== 'on') return fail(`unknown camera setting "${String(field).slice(0, 40)}"`);
   }
   if (typeof body.on !== 'boolean') return fail('on must be true or false');
-  return { message: setCameras(body.on) };
+  return { on: body.on };
 }
 
-/** The `setCameras` message itself. */
+/** The `setCameras` message that begins (true) or ends (false) a camera turn. */
 function setCameras(on) {
   return { type: 'setCameras', on: on === true };
 }
 
-/** Whether the frames' cameras are on (`state.cameras`; missing or not a boolean -> false). */
-function readCameras(msg) {
-  return !!msg && msg.cameras === true;
+const CHIMES_DEFAULT = { on: false, volume: 0.6 };
+
+/** `{on?, volume?}` -> a `setChimes` message (PROTOCOL.md, "Chimes (v5)"). */
+function validateChimes(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  for (const field of Object.keys(body)) {
+    if (field !== 'on' && field !== 'volume') return fail(`unknown chime setting "${String(field).slice(0, 40)}"`);
+  }
+  if (body.on !== undefined && typeof body.on !== 'boolean') return fail('on must be true or false');
+  if (body.volume !== undefined && (!isNumber(body.volume) || body.volume < 0 || body.volume > 1)) {
+    return fail('volume must be a number from 0 to 1');
+  }
+  if (body.on === undefined && body.volume === undefined) return fail('nothing to change');
+  return { message: setChimes(body) };
+}
+
+/** The `setChimes` message itself: only the fields given, `volume` clamped 0–1. */
+function setChimes({ on, volume } = {}) {
+  const message = { type: 'setChimes' };
+  if (typeof on === 'boolean') message.on = on;
+  if (isNumber(volume)) message.volume = Math.min(1, Math.max(0, volume));
+  return message;
+}
+
+/** An empty body (or `{}`) -> a `chimeNow` message. */
+function validateChimeNow(body) {
+  if (body === undefined) return { message: chimeNow() };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const extra = Object.keys(body)[0];
+  if (extra !== undefined) return fail(`unexpected field "${String(extra).slice(0, 40)}"`);
+  return { message: chimeNow() };
+}
+
+/** The `chimeNow` message itself. */
+function chimeNow() {
+  return { type: 'chimeNow' };
+}
+
+/** `{id, on}` -> a `setDevice` message muting or unmuting one device's chimes (PROTOCOL.md, "Muting one device"). */
+function validateDeviceChimes(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  for (const field of Object.keys(body)) {
+    if (field !== 'id' && field !== 'on') return fail(`unknown device chime setting "${String(field).slice(0, 40)}"`);
+  }
+  if (typeof body.id !== 'string' || body.id.length < 1 || body.id.length > 64) return fail('id must be text of 1 to 64 characters');
+  if (typeof body.on !== 'boolean') return fail('on must be true or false');
+  return { message: setDeviceChimes(body.id, body.on) };
+}
+
+/** The `setDevice` message carrying only `chimes`. */
+function setDeviceChimes(id, on) {
+  return { type: 'setDevice', id: String(id), chimes: on === true };
+}
+
+/** The chime settings (`state.chimes`; missing -> off at 0.6, volume clamped 0–1). */
+function readChimes(msg) {
+  const c = msg && msg.chimes;
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return { ...CHIMES_DEFAULT };
+  return {
+    on: c.on === true,
+    volume: isNumber(c.volume) ? Math.min(1, Math.max(0, c.volume)) : CHIMES_DEFAULT.volume,
+  };
 }
 
 /**
@@ -95,7 +154,7 @@ function readWallState(msg) {
       transition: TRANSITIONS.includes(e.transition) ? e.transition : 'fade',
       overlay: OVERLAYS.includes(e.overlay) ? e.overlay : 'none',
       ball: typeof e.ball === 'boolean' ? e.ball : false,
-      audience: typeof e.audience === 'boolean' ? e.audience : false,
+      clock: typeof e.clock === 'boolean' ? e.clock : false,
       window: typeof e.window === 'boolean' ? e.window : false,
     };
   }
@@ -257,6 +316,7 @@ function readDevices(msg) {
       platform: typeof d.platform === 'string' ? d.platform.slice(0, 20) : '',
       order: num(d.order),
       online: d.online === true,
+      chimes: d.chimes !== false, // missing or not a boolean -> true (PROTOCOL.md, "Muting one device")
       stats: s && {
         battery: isNumber(s.battery) ? Math.min(1, Math.max(0, s.battery)) : null,
         charging: typeof s.charging === 'boolean' ? s.charging : null,
@@ -293,51 +353,13 @@ function readAudioState(msg) {
   };
 }
 
-const CALIBRATE = { steps: ['centre', 'left', 'right'], actions: ['finish', 'reset'], minMm: 500, maxMm: 6000 };
-
-/**
- * `{step, distanceMm}` or `{action}` -> a `calibrate` message (PROTOCOL.md,
- * "Camera calibration").
- */
-function validateCalibrate(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
-  for (const field of Object.keys(body)) {
-    if (!['step', 'distanceMm', 'action'].includes(field)) return fail(`unknown calibration field "${String(field).slice(0, 40)}"`);
-  }
-  if (body.action !== undefined) {
-    if (body.step !== undefined || body.distanceMm !== undefined) return fail('give either a step or an action');
-    if (!CALIBRATE.actions.includes(body.action)) return fail(`action must be one of: ${CALIBRATE.actions.join(', ')}`);
-    return { message: { type: 'calibrate', action: body.action } };
-  }
-  if (!CALIBRATE.steps.includes(body.step)) return fail(`step must be one of: ${CALIBRATE.steps.join(', ')}`);
-  const d = body.distanceMm;
-  if (!isNumber(d) || d < CALIBRATE.minMm || d > CALIBRATE.maxMm) {
-    return fail(`distanceMm must be a number from ${CALIBRATE.minMm} to ${CALIBRATE.maxMm}`);
-  }
-  return { message: { type: 'calibrate', step: body.step, distanceMm: Math.round(d) } };
-}
-
-/** The host's `calibration` reply, tidied for the page: `{step?, cameras?, samples?, done?, error?}`. */
-function readCalibrationReply(msg) {
-  const out = {};
-  if (CALIBRATE.steps.includes(msg.step)) out.step = msg.step;
-  const count = (v) => (isNumber(v) && v >= 0 ? Math.min(1e6, Math.round(v)) : null);
-  if (count(msg.cameras) !== null) out.cameras = count(msg.cameras);
-  if (count(msg.samples) !== null) out.samples = count(msg.samples);
-  if (msg.done === true) out.done = true;
-  if (msg.error !== undefined && msg.error !== null) out.error = typeof msg.error === 'string' && msg.error ? msg.error.slice(0, 200) : 'Calibration failed';
-  return out;
-}
-
 module.exports = {
   BRIGHTNESS,
-  CALIBRATE,
   OVERLAYS,
   TRANSITIONS,
   ZOOM,
   readAudioState,
-  readCalibrationReply,
-  readCameras,
+  readChimes,
   readDevices,
   readScreenState,
   regionToDisplay,
@@ -347,9 +369,14 @@ module.exports = {
   validateAudio,
   validateSeek,
   setCameras,
+  setChimes,
+  setDeviceChimes,
+  chimeNow,
   validateBrightness,
-  validateCalibrate,
   validateCameras,
+  validateChimeNow,
+  validateChimes,
+  validateDeviceChimes,
   validateEffects,
   validateView,
 };

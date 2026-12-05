@@ -132,6 +132,11 @@ class HostServer(
     private var flushScheduled = false
     private var bounceFuture: java.util.concurrent.ScheduledFuture<*>? = null
     private var bounceSeq = -1L
+    private var clockFuture: java.util.concurrent.ScheduledFuture<*>? = null
+    private var clockSeq = -1L
+    private var chimeFuture: java.util.concurrent.ScheduledFuture<*>? = null
+    /** The quarter boundary (host ms) the chime timer is heading for; 0 before the first tick. */
+    private var chimeTarget = 0L
     /** Latest `deviceStats` per device id, host receive time in `at`. Not persisted. */
     private val deviceStats = HashMap<String, DeviceStats>()
 
@@ -140,17 +145,6 @@ class HostServer(
 
     /** Latest gravity per device id with the host ms it arrived (guarded by lock). */
     private val gravity = HashMap<String, Pair<Vec3, Long>>()
-
-    /** A calibration step being captured (guarded by lock). */
-    private class Capturing(val step: String, val distanceMm: Double, val until: Long, val conn: Conn) {
-        val faces = HashMap<String, ArrayList<SenseFace>>()
-    }
-    private var capturing: Capturing? = null
-    /** Finished captures per step, until `finish` or `reset` (guarded by lock). */
-    private val captures = LinkedHashMap<String, CalibrationMath.Capture>()
-
-    /** Sees every validated `sense` (device id, host ms received, report); the desktop host's audience uses it. */
-    @Volatile var senseListener: ((String, Long, SenseReport) -> Unit)? = null
 
     private var scheduler: ScheduledThreadPoolExecutor? = null
     private var imageWorker: ThreadPoolExecutor? = null
@@ -194,7 +188,12 @@ class HostServer(
         controlSocket = cs
         imageSocket = hs
         scheduler = ScheduledThreadPoolExecutor(1, daemonFactory("pw-host-sched")).also {
-            it.removeOnCancelPolicy = true
+            // missing on Android 4.4 (API 19); cancelled tasks then just stay queued until due
+            try {
+                @Suppress("NewApi")
+                it.removeOnCancelPolicy = true
+            } catch (_: NoSuchMethodError) {
+            }
         }
         imageWorker = ThreadPoolExecutor(
             1, 1, 0, TimeUnit.SECONDS, LinkedBlockingQueue(MAX_QUEUED_IMAGES), daemonFactory("pw-host-image")
@@ -203,6 +202,13 @@ class HostServer(
             0, MAX_HTTP_THREADS, 30, TimeUnit.SECONDS, SynchronousQueue(), daemonFactory("pw-host-http")
         )
         running = true
+        synchronized(lock) {
+            chimeTarget = 0L
+            chimeTickLocked()
+            // a clock restored switched on starts travelling at once
+            clockSeq = -1L
+            scheduleClockLocked()
+        }
         daemon("pw-host-accept") { acceptControl(cs) }
         daemon("pw-host-http-accept") { acceptHttp(hs) }
     }
@@ -246,7 +252,7 @@ class HostServer(
     private fun tiltLocked(): Vec3? {
         if (gravity.isEmpty()) return null
         val now = wallClock()
-        return CalibrationMath.down(gravity.values.filter { now - it.second <= SenseLocator.STALE_MS }.map { it.first })
+        return Tilt.down(gravity.values.filter { now - it.second <= Tilt.FRESH_MS }.map { it.first })
     }
 
     /** Must hold [lock]. Reported stats merged with the host's stream numbers, for every device that has either. */
@@ -333,9 +339,8 @@ class HostServer(
         // touched only by this connection's reader thread
         val rippleLimit = RateLimiter(RIPPLES_PER_SECOND)
         val navLimit = RateLimiter(NAVS_PER_SECOND)
-        val senseLimit = RateLimiter(SenseCodec.MAX_PER_SECOND)
-        /** `watchSense` on: every device's `sense` is forwarded here. */
-        @Volatile var watchingSense = false
+        val senseLimit = RateLimiter(Tilt.MAX_PER_SECOND)
+        val chimeNowLimit = RateLimiter(1, Chimes.CHIME_NOW_WINDOW_MS)
 
         fun sendState(line: String) {
             if (closed.get()) return
@@ -410,6 +415,7 @@ class HostServer(
     private fun changedLocked(persist: Boolean = true) {
         if (persist) persistLater()
         scheduleBounceLocked()
+        scheduleClockLocked()
         // Coalesce: under a flood of changes (pinch, ball drag) states go out at most every
         // MIN_BROADCAST_GAP_MS, and the last one is always delivered.
         val now = System.nanoTime()
@@ -446,6 +452,29 @@ class HostServer(
         }
     }
 
+    /**
+     * Must hold [lock]. (Re)schedules the clock's next crossing or bounce whenever its segment changed
+     * (PROTOCOL.md, "Clock (v6)"). The clock never stops, so events are at least [MIN_CLOCK_DELAY_MS] apart.
+     */
+    private fun scheduleClockLocked() {
+        val seq = state.clockSeq()
+        if (seq == clockSeq) return
+        clockSeq = seq
+        clockFuture?.cancel(false)
+        clockFuture = null
+        val next = state.nextClockEvent() ?: return
+        val delayMs = Math.ceil(next.atMs - wallClock()).toLong().coerceIn(MIN_CLOCK_DELAY_MS, 3_600_000L)
+        try {
+            clockFuture = scheduler?.schedule({
+                synchronized(lock) {
+                    if (running && state.applyClockEvent(next.seq)) changedLocked(persist = false)
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            // shutting down
+        }
+    }
+
     /** Must hold [lock]. (Re)schedules the ball's next wall hit whenever its segment changed. */
     private fun scheduleBounceLocked() {
         val seq = state.ballSeq()
@@ -463,6 +492,35 @@ class HostServer(
             }, delayMs, TimeUnit.MILLISECONDS)
         } catch (e: RejectedExecutionException) {
             // shutting down
+        }
+    }
+
+    /**
+     * Must hold [lock]. The chime timer: wakes 1500 ms before each quarter boundary (and at least every
+     * minute, so a clock or time-zone change is picked up), broadcasting the chime while `chimes.on`.
+     */
+    private fun chimeTickLocked() {
+        if (!running) return
+        val now = wallClock()
+        val tz = safeTz()
+        val target = chimeTarget
+        val from = if (target > 0 && now >= target - Chimes.LEAD_MS && now <= target) {
+            val b = Chimes.nextBoundary(target, tz)
+            if (b.at == target) {
+                Chimes.automatic(b, state.chimes(), state.snapshot(imagePort).devices)
+                    ?.let { broadcastEventLocked(Chimes.encodeEvent(it)) }
+            }
+            maxOf(now + Chimes.LEAD_MS, target + 1)
+        } else {
+            now + Chimes.LEAD_MS
+        }
+        chimeTarget = Chimes.nextBoundary(from, tz).at
+        val delay = (chimeTarget - Chimes.LEAD_MS - now).coerceIn(1L, CHIME_RECHECK_MS)
+        chimeFuture?.cancel(false)
+        chimeFuture = try {
+            scheduler?.schedule({ synchronized(lock) { chimeTickLocked() } }, delay, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            null // shutting down
         }
     }
 
@@ -568,34 +626,27 @@ class HostServer(
                 mutate { state.setCameras(on) }
             }
 
-            "watchSense" -> conn.watchingSense = (o.opt("on") as? Boolean) ?: return
-
-            "sense" -> {
-                val id = conn.deviceId ?: return
-                if (!conn.senseLimit.tryAcquire(System.nanoTime() / 1_000_000)) return
-                val at = wallClock()
-                val report = SenseCodec.decode(o)
-                senseListener?.let {
-                    try {
-                        it(id, at, report)
-                    } catch (e: Exception) {
-                        log("sense listener failed: $e")
-                    }
-                }
-                val line = SenseCodec.forward(id, at, report)
-                val watchers = synchronized(lock) {
-                    report.gravity?.let { gravity[id] = it to at }
-                    capturing?.let { c ->
-                        if (at <= c.until && report.status == SenseCodec.OK) {
-                            SenseLocator.largestFace(report)?.let { c.faces.getOrPut(id) { ArrayList() }.add(it) }
-                        }
-                    }
-                    conns.filter { it.watchingSense }
-                }
-                for (w in watchers) w.send(line)
+            "setChimes" -> {
+                val patch = Chimes.decodePatch(o)
+                mutate { state.setChimes(patch) }
             }
 
-            "calibrate" -> calibrate(conn, o)
+            "chimeNow" -> {
+                if (!conn.chimeNowLimit.tryAcquire(System.nanoTime() / 1_000_000L)) return
+                synchronized(lock) {
+                    Chimes.now(wallClock(), safeTz(), state.chimes(), state.snapshot(imagePort).devices)
+                        ?.let { broadcastEventLocked(Chimes.encodeEvent(it)) }
+                }
+            }
+
+            "sense" -> {
+                // Gravity only (PROTOCOL.md, "Tilt"); nothing is forwarded and any other field is ignored.
+                val id = conn.deviceId ?: return
+                if (!conn.senseLimit.tryAcquire(System.nanoTime() / 1_000_000)) return
+                val g = Tilt.decodeGravity(o)
+                val at = wallClock()
+                synchronized(lock) { if (g == null) gravity.remove(id) else gravity[id] = g to at }
+            }
 
             "deviceStats" -> {
                 // No broadcast: stats ride along with the next state (and every getState).
@@ -618,7 +669,7 @@ class HostServer(
                 mutate {
                     state.setDevice(
                         id, Protocol.num(o, "scale"), Protocol.num(o, "bezelX"), Protocol.num(o, "bezelY"),
-                        Protocol.rotation(o)
+                        Protocol.rotation(o), o.opt("chimes") as? Boolean
                     )
                 }
             }
@@ -655,82 +706,6 @@ class HostServer(
                 }
             }
         }
-    }
-
-    /** `calibrate` (PROTOCOL.md, "Camera calibration"): capture a step, finish, or reset. */
-    private fun calibrate(conn: Conn, o: JSONObject) {
-        val reply = { obj: JSONObject -> conn.send(obj.put("type", "calibration").toString()) }
-        when (Protocol.str(o, "action")) {
-            "reset" -> {
-                synchronized(lock) {
-                    captures.clear()
-                    capturing = null
-                    if (state.setCalibration(null)) changedLocked()
-                }
-                reply(JSONObject().put("reset", true))
-                return
-            }
-            "finish" -> {
-                val err = synchronized(lock) {
-                    val fit = CalibrationMath.fit(state.snapshot(imagePort).devices, captures.values.toList(), wallClock())
-                    if (fit == null) "capture the centre step first" else {
-                        if (state.setCalibration(fit)) changedLocked()
-                        null
-                    }
-                }
-                reply(if (err == null) JSONObject().put("done", true) else JSONObject().put("error", err))
-                return
-            }
-        }
-        val step = Protocol.str(o, "step")?.takeIf { it in CalibrationMath.STEPS }
-        val dist = Protocol.num(o, "distanceMm")?.takeIf { it >= CalibrationMath.MIN_DISTANCE_MM && it <= CalibrationMath.MAX_DISTANCE_MM }
-        if (step == null || dist == null) {
-            reply(JSONObject().put("error", "step must be centre, left or right and distanceMm 500–6000"))
-            return
-        }
-        val sched = scheduler
-        val busy = synchronized(lock) {
-            if (capturing != null) true else {
-                capturing = Capturing(step, dist, wallClock() + CalibrationMath.CAPTURE_MS, conn)
-                false
-            }
-        }
-        if (busy || sched == null) {
-            reply(JSONObject().put("step", step).put("error", "a capture is already running"))
-            return
-        }
-        try {
-            sched.schedule({ finishCapture() }, CalibrationMath.CAPTURE_MS + 50, TimeUnit.MILLISECONDS)
-        } catch (e: RejectedExecutionException) {
-            synchronized(lock) { capturing = null }
-        }
-    }
-
-    private fun finishCapture() {
-        val c: Capturing
-        val reply = JSONObject().put("type", "calibration")
-        synchronized(lock) {
-            c = capturing ?: return
-            capturing = null
-            reply.put("step", c.step)
-            val faces = HashMap<String, SenseFace>()
-            var samples = 0
-            for ((id, list) in c.faces) {
-                CalibrationMath.average(list)?.let { faces[id] = it; samples += list.size }
-            }
-            if (faces.isEmpty()) {
-                reply.put("error", "no camera saw a face")
-            } else {
-                val b = Geometry.worldBounds(state.snapshot(imagePort).devices)
-                if (b == null) {
-                    reply.put("error", "no devices")
-                } else {
-                    captures[c.step] = CalibrationMath.Capture(c.step, CalibrationMath.stepX(c.step, b), c.distanceMm, faces)
-                    reply.put("cameras", faces.size).put("samples", samples)
-                }
-            }
-        }
-        c.conn.send(reply.toString())
     }
 
     private inline fun mutate(f: () -> Boolean) {
@@ -1013,6 +988,9 @@ class HostServer(
         private val STATE_MARK = String(charArrayOf('\u0001'))
         const val MIN_BROADCAST_GAP_MS = 15L
         const val MIN_BOUNCE_DELAY_MS = 1L
+        const val MIN_CLOCK_DELAY_MS = 10L
+        /** The chime timer wakes at least this often. */
+        const val CHIME_RECHECK_MS = 60_000L
         const val RIPPLES_PER_SECOND = 5
         const val NAVS_PER_SECOND = 2
         const val MAX_GIF_BYTES = 20L * 1024 * 1024

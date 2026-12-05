@@ -49,8 +49,13 @@ struct WallState: Equatable {
     var ball: WallBall?
     /// Streaming (v4): present when the host streams each device its slice as video.
     var stream: WallStream?
-    /// PROTOCOL.md "Turning the cameras on and off": frames run their camera only while true.
+    /// PROTOCOL.md "Camera turn": while true, a frame in photo mode is a live mirror of its own
+    /// front camera.
     var cameras: Bool = false
+    /// Chimes (v5).
+    var chimes = WallChimes()
+    /// Clock (v6): non-nil while `effects.clock` is on.
+    var clock: WallClock?
 
     func device(withId id: String) -> WallDevice? {
         return devices.first { $0.id == id }

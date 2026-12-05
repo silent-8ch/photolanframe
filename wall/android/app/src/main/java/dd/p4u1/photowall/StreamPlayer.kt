@@ -2,6 +2,7 @@ package dd.p4u1.photowall
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -263,7 +264,8 @@ class StreamPlayer(
                 }
                 val i = codec.dequeueInputBuffer(0)
                 if (i >= 0) {
-                    val buf = codec.getInputBuffer(i)
+                    @Suppress("DEPRECATION") // Android 4.4 has only the buffer array
+                    val buf = if (Build.VERSION.SDK_INT >= 21) codec.getInputBuffer(i) else codec.inputBuffers[i]
                     if (buf == null || buf.capacity() < pkt.data.size) {
                         codec.queueInputBuffer(i, 0, 0, 0, 0)
                         waitingForKey = true
@@ -308,7 +310,11 @@ class StreamPlayer(
                     late++
                     lateLeadSum += lead
                 } else if (lead <= RELEASE_AHEAD_MS) {
-                    codec.releaseOutputBuffer(pending, StreamProtocol.renderTimeNs(pendingPts, w, System.nanoTime()))
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        codec.releaseOutputBuffer(pending, StreamProtocol.renderTimeNs(pendingPts, w, System.nanoTime()))
+                    } else {
+                        codec.releaseOutputBuffer(pending, true) // Android 4.4: no timed release, show it now
+                    }
                     pending = -1
                     presented++
                     leadSum += lead

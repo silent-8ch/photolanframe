@@ -1,7 +1,7 @@
 import UIKit
 
 /// Everything photo mode draws, bottom to top: picture (or idle animation) with transition,
-/// ball, overlay, ripples. Pictures are layers that are only moved and scaled; one
+/// ball, clock, overlay, ripples. Pictures are layers that are only moved and scaled; one
 /// display link (≤ 30 fps) runs while something is moving and is paused otherwise.
 /// Also turns touches into the photo-mode gestures.
 final class PhotoStageView: UIView {
@@ -60,8 +60,11 @@ final class PhotoStageView: UIView {
     private let newLayer = CALayer()
     private let wipeMask = CAGradientLayer()
     private let ballLayer = CALayer()
+    private let clockLayer = ClockLayer()
     private let overlayView = OverlayLayerView(frame: .zero)
     private let rippleView = RippleView(frame: .zero)
+    /// PROTOCOL.md "Camera turn": covers everything but the HUD while it is visible.
+    private var cameraView: UIView?
     private let hudLabel = UILabel()
     private var hudUpdated: CFTimeInterval = 0
     private var gifExpected = -1
@@ -146,6 +149,10 @@ final class PhotoStageView: UIView {
         oldLayer.isHidden = true
         newContainer.isHidden = true
         newContainer.masksToBounds = true
+        // Each picture is "the picture plus its black surround" (PROTOCOL.md, Motion v3): the
+        // incoming one brings its own black, so a fade dims the old picture where the new one
+        // does not cover it and a wipe leaves only the new picture on black behind the edge.
+        newContainer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(oldLayer)
         newContainer.addSublayer(newLayer)
         layer.addSublayer(newContainer)
@@ -160,6 +167,7 @@ final class PhotoStageView: UIView {
         ballLayer.contentsGravity = .resize
         ballLayer.isHidden = true
         layer.addSublayer(ballLayer)
+        layer.addSublayer(clockLayer)
 
         addSubview(overlayView)
         addSubview(rippleView)
@@ -337,6 +345,7 @@ final class PhotoStageView: UIView {
                 oldLayer.isHidden = true
                 newContainer.isHidden = true
                 ballLayer.isHidden = true
+                clockLayer.isHidden = true
                 overlayView.isHidden = true
                 rippleView.isHidden = true
                 CATransaction.commit()
@@ -366,6 +375,14 @@ final class PhotoStageView: UIView {
         newContainer.mask = nil
     }
 
+    /// Puts the camera turn's preview above everything photo mode draws, below the debug HUD.
+    func installCameraView(_ view: UIView) {
+        cameraView?.removeFromSuperview()
+        cameraView = view
+        view.frame = bounds
+        insertSubview(view, belowSubview: hudLabel)
+    }
+
     // MARK: Running
 
     override var isHidden: Bool {
@@ -383,6 +400,7 @@ final class PhotoStageView: UIView {
         idleView.frame = bounds
         overlayView.frame = bounds
         rippleView.frame = bounds
+        cameraView?.frame = bounds
         refresh()
     }
 
@@ -445,7 +463,8 @@ final class PhotoStageView: UIView {
     }
 
     /// Sizes, anchors and rotates a picture layer: the picture point (cx, cy) sits at B's centre
-    /// and the layer turns about it, so a frame costs one transform. False if it cannot be drawn.
+    /// (it may lie outside the picture, which is shrunk to fit B) and the layer turns about it,
+    /// so a frame costs one transform. False if it cannot be drawn.
     private func place(_ layer: CALayer, picture: Picture, bounds: MMRect, view: WallView, wallTimeMs w: Double,
                        motionOn: Bool, map: WorldMapper) -> Bool {
         let motion = Motion.state(rev: picture.rev, at: picture.at, wallTimeMs: w, enabled: motionOn)
@@ -600,6 +619,14 @@ final class PhotoStageView: UIView {
             if BallMath.speed(ball, wallTimeMs: w) > 0.5 || now < localBallUntil { moving = true }
         } else {
             ballLayer.isHidden = true
+        }
+
+        // Clock.
+        if fx.clock, let clock = state?.clock {
+            clockLayer.show(ClockMath.face(clock, wallTimeMs: w, tzOffsetMin: state?.tzOffsetMin ?? 0), map: map)
+            moving = true
+        } else {
+            clockLayer.isHidden = true
         }
 
         // Overlay.
@@ -782,7 +809,7 @@ final class PhotoStageView: UIView {
             case .pinch(let fromX, let fromY, let toX, let toY, let scale):
                 guard let cur = current, let (_, placement) = mapper() else { break }
                 let base = now < localViewUntil ? localView : displayedView
-                // Anchor maths on the displayed placement: this picture's pose, the sway and the cover factor.
+                // Anchor maths on the displayed placement: this picture's pose and the sway.
                 let motion = Motion.state(rev: cur.rev, at: cur.at, wallTimeMs: w, enabled: effects.drift)
                 localView = Motion.pinch(view: base, motion: motion,
                                          bounds: placement.bounds, imageWidth: cur.width, imageHeight: cur.height,

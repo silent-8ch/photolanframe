@@ -52,30 +52,47 @@ refreshed every 30 minutes.
 ## Wall controls
 
 The page also sets the wall's brightness and effects (drift, transition,
-overlay, ball, audience, 3D window, reset view). Swiping left or right on a frame goes to the
+overlay, ball, clock, 3D window, reset view). The clock is a small digital clock that
+bounces around the wall over the screens and changes colour on each bounce; it needs a wall app
+that supports it. Swiping left or right on a frame goes to the
 next or previous picture. Effects need a wall app that supports them.
 
-## Camera view
+## Camera turn
 
-The *Camera view* panel shows, live, what each frame's front camera senses
-(PROTOCOL.md, "Camera sensing"): a tile per camera with the face boxes it
-reports and its status (ok, off, no permission, no camera, error, or stale
-after 2 s without a report), and a 3D view of the wall with a ray from each camera
-toward the faces it sees and a figure where the person is, with their distance
-from the wall, angle from its centre and how many cameras see them. Only
-numbers come from the phones, never pictures. Drag to orbit, scroll or pinch to
-zoom, double-click to reset.
+With the *Cameras* switch on (next to *Shuffle*), the slideshow includes one
+camera turn in every round through the pictures: at a random place in the
+round when shuffled, after the last picture otherwise. During a turn every
+phone shows a live mirror of its own front camera instead of the picture
+(PROTOCOL.md, "Camera turn"); nothing from the cameras leaves the phones. A
+turn lasts the normal interval, and the page says "Cameras" under *Now
+showing* meanwhile. With no pictures there are no camera turns.
 
-The *Cameras* switch at the top of the panel turns every frame's camera on or
-off (`POST /api/cameras` with `{"on": true|false}`, sent to the host as
-`setCameras`). The cameras start off; while off, the frames release them
-entirely and their tiles show "off".
+The feed owns the timing: it sends the host `setCameras` true when a turn
+starts and false when it ends. Next, previous, picking a picture, pausing,
+switching *Cameras* off or sharing a screen ends a turn at once. Turns are only
+started by the timer, so stepping through the pictures by hand skips them. The
+feed also sends `setCameras` false whenever it connects to a host and when it
+shuts down, so a wall is never left on its cameras.
 
-The feed asks the host for the reports (`watchSense`) whenever it connects and
-passes them to the page over Server-Sent Events (`GET /api/sense`, at most 8
-open at a time). The maths is in `lib/sense.js`, which the page loads too.
-The 3D view uses three.js 0.187.0 (MIT, `public/vendor/three.LICENSE`),
-vendored unmodified as `public/vendor/three.module.js` and `three.core.js`.
+The switch is a setting of the feed, kept in `state.json`, off by default:
+`POST /api/cameras` with `{"on": true|false}`. `GET /api/status` reports it as
+`cameras`, and `cameraTurn` says whether a turn is in progress.
+
+## Chimes
+
+The *Chimes* panel turns the Westminster quarters on or off and sets their
+volume (`POST /api/chimes` with `{"on": true|false, "volume": 0–1}`, either or
+both, sent to the host as `setChimes`); *Chime now* plays the full hour chime
+right away (`POST /api/chime`, sent as `chimeNow`). While on, the host chimes
+every 15 minutes around the clock and each Android or iOS frame plays its own
+bells, so the tune moves from phone to phone (PROTOCOL.md, "Chimes (v5)").
+The volume multiplies each phone's media volume. `GET /api/status` reports
+`chimes` as `{on, volume}` (off at 0.6 when the host does not say), or null
+while not connected. The *Devices* table has a *Chime* switch on each Android or
+iOS frame that mutes or unmutes just that phone (`POST /api/device-chimes` with
+`{"id": "<device id>", "on": true|false}`, sent as `setDevice` with `chimes`; 404
+for an unknown id); each device in the status carries `chimes` (true unless the
+host says false).
 
 ## Options
 
@@ -85,7 +102,7 @@ vendored unmodified as `public/vendor/three.module.js` and `three.core.js`.
 | `--port <n>` | `PHOTOWALL_PORT` | `47900` | HTTP port (pictures + control page) |
 | `--host <ip>` | `PHOTOWALL_HOST` | Bonjour (`_photowall._tcp`) | wall host address |
 | `--host-port <n>` | `PHOTOWALL_HOST_PORT` | `47801` | wall host control port |
-| `--state <file>` | | `./state.json` | where interval / paused / shuffle / current picture are remembered |
+| `--state <file>` | | `./state.json` | where interval / paused / shuffle / cameras / current picture are remembered |
 | `--cache <path>` | | `./.cache` | converted pictures, thumbnails, GIPHY downloads |
 | `--gif-max <px>` | | `720` | animated GIFs larger than this (longest side) are shrunk with `ffmpeg` before the wall gets them; originals are kept |
 | `--giphy-key <key>` | `GIPHY_API_KEY` | none | GIPHY API key |

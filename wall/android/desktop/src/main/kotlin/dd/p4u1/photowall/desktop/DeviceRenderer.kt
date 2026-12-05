@@ -1,10 +1,12 @@
 package dd.p4u1.photowall.desktop
 
 import dd.p4u1.photowall.core.BallPhysics
+import dd.p4u1.photowall.core.ClockFace
 import dd.p4u1.photowall.core.Device
 import dd.p4u1.photowall.core.FireflyField
 import dd.p4u1.photowall.core.Fx
 import dd.p4u1.photowall.core.Geometry
+import dd.p4u1.photowall.core.ImageInfo
 import dd.p4u1.photowall.core.IdleAnimation
 import dd.p4u1.photowall.core.Motion
 import dd.p4u1.photowall.core.Overlays
@@ -23,6 +25,7 @@ import java.awt.RenderingHints
 import java.awt.geom.Ellipse2D
 import java.awt.geom.Line2D
 import java.awt.geom.Point2D
+import java.awt.geom.Rectangle2D
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
 import kotlin.math.cos
@@ -33,7 +36,7 @@ import kotlin.math.sqrt
 
 /**
  * Draws what one device shows in photo mode (picture or idle animation with transition → ball →
- * overlay → ripples) into an RGB buffer of that device's stream size, using the same
+ * clock → overlay → ripples) into an RGB buffer of that device's stream size, using the same
  * pure maths as the phones. The picture is resampled by a tight loop over int arrays (Java2D's
  * transformed drawImage is too slow for 60 fps); the sparse decorations use Java2D.
  */
@@ -52,13 +55,11 @@ class DeviceRenderer(val width: Int, val height: Int) {
     private val blobY = DoubleArray(IdleAnimation.BLOBS)
     private val ellipse = Ellipse2D.Float()
     private val line = Line2D.Float()
+    private val clockRects = DoubleArray(ClockFace.MAX_RECTS * 4)
+    private val clockRect = Rectangle2D.Float()
     private val fireflySprite = makeFireflySprite()
-    private val audience = AudiencePainter()
     private val window = WindowPainter()
     private val downBuf = DoubleArray(3)
-    private val personBuf = DoubleArray(4)
-    private var seatsFor: Device? = null
-    private var seats: List<Audience.Seat> = emptyList()
     private var snow: SnowField? = null
     private var rain: RainField? = null
     private var fireflies: FireflyField? = null
@@ -82,7 +83,7 @@ class DeviceRenderer(val width: Int, val height: Int) {
         ox = dev.x
         oy = dev.y
         ppm = width / Geometry.effectiveWidth(dev)
-        // ---- screen sharing replaces everything: still, level and sharp (v2 cover, drift off, default view)
+        // ---- screen sharing replaces everything: still, level and whole (fitted to the wall, drift off, default view)
         val shared = scene.screenFrame()
         if (shared != null) {
             drawFrame(b, shared, shared.w, shared.h, 0, 0, w, false, 1.0, 0.5, 0.5, 256, null)
@@ -90,24 +91,12 @@ class DeviceRenderer(val width: Int, val height: Int) {
         }
         scene.view(w, view)
 
-        // ---- the 3D window replaces the picture (and wins over the audience)
-        val scenery = fx.window || fx.audience
-        if (fx.window) {
-            scene.person(w, personBuf)
-            val person = if (personBuf[3] > 0.0) Vec3(personBuf[0], personBuf[1], personBuf[2]) else null
+        // ---- the 3D window replaces the picture
+        val scenery = fx.window
+        if (scenery) {
             scene.down(downBuf)
             g.composite = AlphaComposite.SrcOver
-            window.paint(g, width, height, b, Vec3(downBuf[0], downBuf[1], downBuf[2]), person, personBuf[3], w, ::px, ::py, ppm)
-        } else if (fx.audience) {
-            // ---- the audience replaces the picture
-            if (seatsFor != dev) {
-                seatsFor = dev
-                seats = Audience.seats(dev)
-            }
-            scene.person(w, personBuf)
-            val person = if (personBuf[3] > 0.0) Vec3(personBuf[0], personBuf[1], personBuf[2]) else null
-            g.composite = AlphaComposite.SrcOver
-            audience.paint(g, width, height, seats, person, personBuf[3], w, ::px, ::py, ppm)
+            window.paint(g, width, height, b, Vec3(downBuf[0], downBuf[1], downBuf[2]), w, ::px, ::py, ppm)
         }
 
         // ---- picture (or idle animation) with transition
@@ -121,23 +110,24 @@ class DeviceRenderer(val width: Int, val height: Int) {
             val start = scene.transitionStartMs
             val p = if (fx.transition == Fx.NONE) (if (w >= start) 1.0 else 0.0) else Transition.progress(w, start)
             if (p >= 1.0) {
-                drawPicture(b, cur, curFrame, w, fx.drift, 256, null)
+                drawPicture(b, cur, curFrame, w, fx.drift, 256, null, null)
             } else {
+                // One pass for both pictures: each output pixel samples the outgoing and the incoming
+                // picture only where it shows (a wipe skips the side that is fully covered).
                 val old = scene.previous
                 val oldFrame = old?.frame(w)
-                if (old != null && oldFrame != null) drawPicture(b, old, oldFrame, w, fx.drift, 256, null) else drawIdle(b, w)
-                if (p > 0.0) {
-                    if (fx.transition == Fx.WIPE) {
-                        val xe = Transition.wipeEdge(p, b)
-                        val f = Transition.wipeFeather(b)
-                        for (x in 0 until width) {
-                            val wx = ox + (x + 0.5) / ppm
-                            columnAlpha[x] = (Transition.wipeAlpha(wx, xe, f) * 256).toInt()
-                        }
-                        drawPicture(b, cur, curFrame, w, fx.drift, 256, columnAlpha)
-                    } else {
-                        drawPicture(b, cur, curFrame, w, fx.drift, (p * 256).toInt(), null)
+                val under = if (old != null && oldFrame != null && prepare(oldSampler, b, oldFrame, old.info, w, fx.drift)) oldSampler else null
+                if (under == null) drawIdle(b, w)
+                if (fx.transition == Fx.WIPE) {
+                    val xe = Transition.wipeEdge(p, b)
+                    val f = Transition.wipeFeather(b)
+                    for (x in 0 until width) {
+                        val wx = ox + (x + 0.5) / ppm
+                        columnAlpha[x] = if (p <= 0.0) 0 else (Transition.wipeAlpha(wx, xe, f) * 256).toInt()
                     }
+                    drawPicture(b, cur, curFrame, w, fx.drift, 256, columnAlpha, under)
+                } else {
+                    drawPicture(b, cur, curFrame, w, fx.drift, if (p <= 0.0) 0 else (p * 256).toInt(), null, under)
                 }
             }
         }
@@ -158,6 +148,33 @@ class DeviceRenderer(val width: Int, val height: Int) {
                 val hr = r * 0.34f
                 ellipse.setFrame(cx - r * 0.3f - hr, cy - r * 0.32f - hr, 2 * hr, 2 * hr)
                 g.fill(ellipse)
+            }
+        }
+
+        // ---- clock (PROTOCOL.md, "Clock (v6)"): drawn wherever its segment puts it
+        val clock = st.clock
+        if (clock != null) {
+            val size = ClockFace.SIZE
+            val cx = ClockFace.centreX(clock, w)
+            val cy = ClockFace.centreY(clock, w)
+            val left = px(cx - size.pw / 2)
+            val top = py(cy - size.ph / 2)
+            val right = px(cx + size.pw / 2)
+            val bottom = py(cy + size.ph / 2)
+            if (right > 0f && bottom > 0f && left < width && top < height) {
+                g.color = CLOCK_PLATE
+                clockRect.setRect(left, top, right - left, bottom - top)
+                g.fill(clockRect)
+                g.color = Color(ClockFace.color(clock.n))
+                val n = ClockFace.rects(ClockFace.hhmm(w, st.tzOffsetMin), cx, cy, size, clockRects)
+                for (i in 0 until n) {
+                    val l = px(clockRects[i * 4])
+                    val t0 = py(clockRects[i * 4 + 1])
+                    clockRect.setRect(
+                        l, t0, px(clockRects[i * 4] + clockRects[i * 4 + 2]) - l, py(clockRects[i * 4 + 1] + clockRects[i * 4 + 3]) - t0
+                    )
+                    g.fill(clockRect)
+                }
             }
         }
 
@@ -195,73 +212,54 @@ class DeviceRenderer(val width: Int, val height: Int) {
         g.draw(ellipse)
     }
 
+    private val curSampler = Sampler()
+    private val oldSampler = Sampler()
+
     /**
+     * Sets [sm] up for [pic] (frame [f]) at wall time [w]; false if there is nothing to sample.
      * The picture point (cx, cy) sits at B's centre, scaled by s and rotated by θ about it (Motion v3).
-     * Every output pixel is mapped back into the source frame and sampled bilinearly in 16.16 fixed
-     * point; [alpha] (0..256) and the optional per-column alpha blend it over what is already there.
      */
-    private fun drawPicture(b: RectD, pic: Pic, f: Frame, w: Double, drift: Boolean, alpha: Int, columns: IntArray?) {
-        val info = pic.info
-        drawFrame(b, f, info.width, info.height, info.rev, info.at, w, drift, view[0], view[1], view[2], alpha, columns)
+    private fun prepare(sm: Sampler, b: RectD, f: Frame, info: ImageInfo, w: Double, drift: Boolean): Boolean {
+        if (drift) return prepareFrame(sm, b, f, info.width, info.height, info.rev, info.at, w, true, view[0], view[1], view[2])
+        // drift off: start each picture at its own random spot instead of the centre
+        StartSpot.view(view[1], view[2], info.rev, spot)
+        return prepareFrame(sm, b, f, info.width, info.height, info.rev, info.at, w, false, view[0], spot[0], spot[1])
     }
+    private val spot = DoubleArray(2)
 
     /** [nw] × [nh] is the picture's nominal size (the frame itself may be a scaled copy of it). */
+    private fun prepareFrame(
+        sm: Sampler, b: RectD, f: Frame, nw: Int, nh: Int, rev: Long, at: Long, w: Double, drift: Boolean,
+        zoom: Double, vcx: Double, vcy: Double
+    ): Boolean {
+        if (f.w < 2 || f.h < 2) return false // nothing to interpolate
+        Motion.place(b, nw, nh, zoom, vcx, vcy, drift, rev, at, w, place, scratch)
+        // source pixels per output pixel (the frame may be smaller than the picture's nominal size)
+        sm.set(
+            f, f.w / (nw * place[Motion.SCALE] * ppm), f.h / (nh * place[Motion.SCALE] * ppm), place[Motion.THETA],
+            (b.centerX - ox) * ppm, (b.centerY - oy) * ppm, place[Motion.CX] * f.w, place[Motion.CY] * f.h
+        )
+        return true
+    }
+
+    private fun drawPicture(b: RectD, pic: Pic, f: Frame, w: Double, drift: Boolean, alpha: Int, columns: IntArray?, under: Sampler?) {
+        if (!prepare(curSampler, b, f, pic.info, w, drift)) {
+            // no incoming picture to sample: the outgoing one alone
+            if (under != null) Blit.draw(pixels, width, height, under, null, 256, null)
+            return
+        }
+        Blit.draw(pixels, width, height, curSampler, under, alpha, columns)
+    }
+
     private fun drawFrame(
         b: RectD, f: Frame, nw: Int, nh: Int, rev: Long, at: Long, w: Double, drift: Boolean,
         zoom: Double, vcx: Double, vcy: Double, alpha: Int, columns: IntArray?
     ) {
-        Motion.place(b, nw, nh, zoom, vcx, vcy, drift, rev, at, w, place, scratch)
-        // source pixels per output pixel (the frame may be smaller than the picture's nominal size)
-        val sx = f.w / (nw * place[Motion.SCALE] * ppm)
-        val sy = f.h / (nh * place[Motion.SCALE] * ppm)
-        val th = place[Motion.THETA]
-        val c = cos(th)
-        val s = sin(th)
-        // output pixel (x, y) relative to B's centre, rotated back by θ, then scaled into the source
-        val bx = (b.centerX - ox) * ppm
-        val by = (b.centerY - oy) * ppm
-        val u0 = place[Motion.CX] * f.w
-        val v0 = place[Motion.CY] * f.h
-        val dudx = (c * sx * 65536).toLong()
-        val dvdx = (-s * sy * 65536).toLong()
-        if (f.w < 2 || f.h < 2) return // nothing to interpolate
-        val src = f.px
-        val sw = f.w
-        val maxU = ((f.w - 1).toLong() shl 16) - 1
-        val maxV = ((f.h - 1).toLong() shl 16) - 1
-        val dst = pixels
-        for (y in 0 until height) {
-            val dy = y + 0.5 - by
-            val dx0 = 0.5 - bx
-            var u = ((u0 + (dx0 * c + dy * s) * sx - 0.5) * 65536).toLong()
-            var v = ((v0 + (-dx0 * s + dy * c) * sy - 0.5) * 65536).toLong()
-            var o = y * width
-            for (x in 0 until width) {
-                val a = if (columns != null) columns[x] else alpha
-                if (a > 0) {
-                    val uu = if (u < 0) 0 else if (u > maxU) maxU else u
-                    val vv = if (v < 0) 0 else if (v > maxV) maxV else v
-                    val ix = (uu shr 16).toInt()
-                    val iy = (vv shr 16).toInt()
-                    val fxp = ((uu and 0xFFFF) shr 8).toInt()
-                    val fyp = ((vv and 0xFFFF) shr 8).toInt()
-                    val p = iy * sw + ix
-                    var c = mix(mix(src[p], src[p + 1], fxp), mix(src[p + sw], src[p + sw + 1], fxp), fyp)
-                    if (a < 256) c = mix(dst[o], c, a)
-                    dst[o] = c
-                }
-                o++
-                u += dudx
-                v += dvdx
-            }
+        if (prepareFrame(curSampler, b, f, nw, nh, rev, at, w, drift, zoom, vcx, vcy)) {
+            Blit.draw(pixels, width, height, curSampler, null, alpha, columns)
         }
     }
 
-    /**
-     * a + (b - a) * f / 256 per channel on packed 0xRRGGBB. Red and blue are done together: the sum fits in
-     * 32 bits as an unsigned value, so the wrapped Int arithmetic and the logical shift give the exact result.
-     */
-    @Suppress("NOTHING_TO_INLINE")
     private inline fun mix(a: Int, b: Int, f: Int): Int {
         val g = 256 - f
         return ((((a and 0xFF00FF) * g + (b and 0xFF00FF) * f) ushr 8) and 0xFF00FF) or
@@ -411,6 +409,7 @@ class DeviceRenderer(val width: Int, val height: Int) {
         private const val IDLE_STEP = 8
         private val BALL = Color(BallPhysics.COLOR)
         private val BALL_HIGHLIGHT = Color(0xFFF3C4)
+        private val CLOCK_PLATE = Color(0f, 0f, 0f, ClockFace.PLATE_ALPHA.toFloat())
         private val SWEEP_STOPS = floatArrayOf(0f, 0.5f, 1f)
         private val SWEEP_COLORS = arrayOf(
             Color(255, 255, 255, 0), Color(255, 255, 255, (Overlays.SWEEP_ALPHA * 255).toInt()), Color(255, 255, 255, 0)

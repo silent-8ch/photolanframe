@@ -5,6 +5,7 @@ protocol WallClientDelegate: AnyObject {
     func wallClient(_ client: WallClient, didUpdate state: WallState)
     func wallClient(_ client: WallClient, didReceiveError message: String)
     func wallClient(_ client: WallClient, didReceiveRippleAt x: Double, y: Double, at: Double)
+    func wallClient(_ client: WallClient, didReceiveChime event: ChimeEvent)
     func wallClientDidChangeConnection(_ client: WallClient)
 }
 
@@ -309,6 +310,8 @@ final class WallClient {
                 delegate?.wallClient(self, didReceiveError: text)
             case .ripple(let x, let y, let at):
                 delegate?.wallClient(self, didReceiveRippleAt: x, y: y, at: at)
+            case .chime(let event):
+                delegate?.wallClient(self, didReceiveChime: event)
             case .state(let newState):
                 state = newState
                 Settings.lastStateLine = line

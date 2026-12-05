@@ -45,6 +45,8 @@ class FrameClient(
         fun onError(message: String)
         /** A `ripple` event (world mm, host clock ms). */
         fun onRipple(x: Double, y: Double, at: Double) {}
+        /** A `chime` event (PROTOCOL.md, "Chimes (v5)"). */
+        fun onChime(event: ChimeEvent) {}
     }
 
     private class Session(val socket: Socket, val out: OutputStream)
@@ -65,7 +67,12 @@ class FrameClient(
             if (running) return
             running = true
             executor = ScheduledThreadPoolExecutor(1, HostServer.daemonFactory("pw-frame-send")).also {
-                it.removeOnCancelPolicy = true
+                // missing on Android 4.4 (API 19); cancelled tasks then just stay queued until due
+                try {
+                    @Suppress("NewApi")
+                    it.removeOnCancelPolicy = true
+                } catch (_: NoSuchMethodError) {
+                }
             }
             thread = HostServer.daemon("pw-frame") { loop() }
         }
@@ -194,6 +201,7 @@ class FrameClient(
                         val at = Protocol.num(o, "at")
                         if (x != null && y != null && at != null) listener.onRipple(x, y, at)
                     }
+                    "chime" -> Chimes.decodeEvent(o)?.let { listener.onChime(it) }
                     "error" -> listener.onError(Protocol.cleanText(Protocol.str(o, "message") ?: "Error", 200))
                 }
             }

@@ -6,7 +6,6 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -20,7 +19,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import dd.p4u1.photowall.core.CameraSwitch
+import dd.p4u1.photowall.core.CameraTurn
 import dd.p4u1.photowall.core.EffectsPatch
 import dd.p4u1.photowall.core.Fx
 import dd.p4u1.photowall.core.Mode
@@ -33,13 +32,12 @@ class MainActivity : Activity(), WallView.Host {
     private var wallView: WallView? = null
     private var dialog: AlertDialog? = null
     private var stream: StreamPlayer? = null
-    private lateinit var faces: FaceSensor
-    private val gravity: () -> Vec3? = { faces.gravity() }
+    private var camera: CameraPreview? = null
+    private lateinit var tilt: GravitySensor
+    private val gravity: () -> Vec3? = { tilt.gravity() }
     private var foreground = false
-    /** [WallController.camerasOn] when the camera was last updated. */
-    private var camerasOn = false
     private val changed: () -> Unit = {
-        if (ctl.camerasOn != camerasOn) updateSense()
+        updateCamera()
         applyRotation()
         updateStream()
         wallView?.onWallChanged()
@@ -49,7 +47,7 @@ class MainActivity : Activity(), WallView.Host {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ctl = (application as PhotoWallApp).controller
-        faces = FaceSensor(this) { ctl.reportSense(it) }
+        tilt = GravitySensor(this)
         ctl.senseGravity = gravity
         applyRotation() // the remembered rotation, before any layout and before we are connected
         setupWindow()
@@ -64,42 +62,43 @@ class MainActivity : Activity(), WallView.Host {
     }
 
     /**
-     * Camera sensing runs whenever this is a frame/host in the foreground; the camera itself only
-     * while the host's latest `state` has `cameras` on, else `off` is reported.
+     * PROTOCOL.md, "Camera turn": the front camera is open exactly while the host's latest `state`
+     * has `cameras` on, the wall is in photo mode and this activity is in the foreground.
      */
-    private fun updateSense() {
-        camerasOn = ctl.camerasOn
-        val action = CameraSwitch.action(foreground && ctl.role != null, camerasOn)
-        faces.setCamera(action == CameraSwitch.Action.RUN || (action == CameraSwitch.Action.STOP && camerasOn))
-        if (action == CameraSwitch.Action.STOP) {
-            faces.stop()
-            ctl.reportSense(null)
-        } else {
-            faces.start()
-            requestCamera(action)
+    private fun updateCamera() {
+        val preview = camera
+        val wanted = preview != null &&
+            CameraTurn.shouldRun(ctl.camerasOn, ctl.state?.mode == Mode.PHOTO, ctl.role != null, foreground)
+        if (preview == null || !wanted) {
+            preview?.stop()
+            return
         }
+        if (preview.hasPermission()) preview.start() else requestCamera()
     }
 
-    /** Asked only the first time the camera is to run; refused means `noPermission` reports. */
-    private fun requestCamera(action: CameraSwitch.Action) {
+    /** Asked only the first time the camera is needed; refused means the picture simply stays. */
+    private fun requestCamera() {
         if (Build.VERSION.SDK_INT < 23) return
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val granted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (!CameraSwitch.shouldAsk(action, granted, prefs.getBoolean(KEY_CAMERA_ASKED, false))) return
+        if (!CameraTurn.shouldAsk(true, false, prefs.getBoolean(KEY_CAMERA_ASKED, false))) return
         prefs.edit().putBoolean(KEY_CAMERA_ASKED, true).apply()
         requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_CAMERA) return
-        // restart so the camera opens (or `noPermission` is reported) with the answer
-        faces.stop()
-        updateSense()
+        if (requestCode == REQUEST_CAMERA) updateCamera()
+    }
+
+    private fun dropCamera() {
+        camera?.stop()
+        camera = null
+        ctl.cameraShowing = false
     }
 
     override fun onDestroy() {
-        faces.shutdown() // onPause already stopped its reports
+        dropCamera()
+        tilt.stop()
         if (ctl.senseGravity === gravity) ctl.senseGravity = null
         stream?.shutdown()
         if (ctl.streamPlayer === stream) ctl.streamPlayer = null
@@ -107,6 +106,7 @@ class MainActivity : Activity(), WallView.Host {
         dialog?.dismiss()
         dialog = null
         if (ctl.onChanged === changed) ctl.onChanged = null
+        ctl.releaseAudio()
         super.onDestroy()
     }
 
@@ -117,15 +117,17 @@ class MainActivity : Activity(), WallView.Host {
         wallView?.setResumed(true)
         ctl.setActive(true)
         foreground = true
+        tilt.start()
         updateStream()
-        updateSense()
+        updateCamera()
     }
 
     override fun onPause() {
         ctl.setActive(false)
         foreground = false
+        tilt.stop()
         updateStream()
-        updateSense()
+        updateCamera()
         wallView?.setResumed(false)
         super.onPause()
     }
@@ -137,6 +139,7 @@ class MainActivity : Activity(), WallView.Host {
 
     private fun showCurrent() {
         ctl.onChanged = changed
+        dropCamera()
         if (ctl.role == null) {
             wallView = null
             stream?.shutdown()
@@ -162,10 +165,19 @@ class MainActivity : Activity(), WallView.Host {
             val root = FrameLayout(this)
             root.addView(video, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            // the camera turn's preview goes between the two: over the video, under arrange mode and the HUD
+            lateinit var preview: CameraPreview
+            preview = CameraPreview(this, root, 1) {
+                if (camera === preview) {
+                    ctl.cameraShowing = preview.showing
+                    wallView?.onWallChanged()
+                }
+            }
+            camera = preview
             setContentView(root)
             ctl.start()
         }
-        updateSense()
+        updateCamera()
         applyImmersive()
         applyBrightness()
     }

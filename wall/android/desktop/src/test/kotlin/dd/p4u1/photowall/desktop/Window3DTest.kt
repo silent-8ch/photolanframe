@@ -94,20 +94,15 @@ class Window3DTest {
         assertTrue(Window3D.faces(all.first { it.name == "right" }, farLeft))
     }
 
-    @Test fun eyeFollowsThePersonAndDriftsWithoutOne() {
-        val idle = Window3D.eye(b, null, 0.0, 0.0)
-        assertEquals(Window3D.DEFAULT_EYE_Z, idle.z, eps)
-        assertEquals(200.0, idle.x, eps); assertEquals(150.0, idle.y, eps)
-        val later = Window3D.eye(b, null, 0.0, 10_000.0)
-        assertNotEquals(idle.x, later.x, 1.0) // it drifts
+    @Test fun eyeDriftsSlowlyAtAFixedDistance() {
+        val start = Window3D.eye(b, 0.0)
+        assertEquals(Window3D.EYE_Z, start.z, eps)
+        assertEquals(1500.0, Window3D.EYE_Z, 0.0)
+        assertEquals(200.0, start.x, eps); assertEquals(150.0, start.y, eps)
+        val later = Window3D.eye(b, 10_000.0)
+        assertNotEquals(start.x, later.x, 1.0) // it drifts
         assertTrue(abs(later.x - 200.0) <= 100.0 + eps && abs(later.y - 150.0) <= 36.0 + eps)
-        val person = Vec3(50.0, 80.0, 900.0)
-        val seen = Window3D.eye(b, person, 1.0, 0.0)
-        assertVec(person, seen)
-        val half = Window3D.eye(b, person, 0.5, 0.0)
-        assertEquals((200.0 + 50.0) / 2, half.x, eps); assertEquals((1500.0 + 900.0) / 2, half.z, eps)
-        // never right up against the wall
-        assertEquals(Window3D.MIN_EYE_Z, Window3D.eye(b, Vec3(0.0, 0.0, 10.0), 1.0, 0.0).z, eps)
+        assertEquals(Window3D.EYE_Z, later.z, eps)
     }
 
     @Test fun objectsAreDeterministicAndPlacedPerSpec() {
@@ -143,7 +138,7 @@ class Window3DTest {
         }
     }
 
-    @Test fun rendererDrawsTheWindowInsteadOfThePictureAndAudience() {
+    @Test fun rendererDrawsTheWindowInsteadOfThePicture() {
         val d = Device("a", "A", "android", 1, true, 120, 260, 60.0, 130.0, 1.0, 0.0, 0.0, 3.0, 8.0)
         val st = WallState(1, Mode.PHOTO, 1.0, null, listOf(d), effects = Effects(window = true))
         val scene = Scene(Tools(audio = false))
@@ -152,11 +147,6 @@ class Window3DTest {
         r.render(scene, shot, d, 1000.0)
         val withWindow = r.pixels.copyOf()
         assertTrue("grid lines and objects give many colours", withWindow.toSet().size > 20)
-        // window wins over the audience
-        r.render(scene, Scene.Shot(st.copy(effects = Effects(window = true, audience = true)), shot.bounds), d, 1000.0)
-        assertEquals(withWindow.toList(), r.pixels.toList())
-        r.render(scene, Scene.Shot(st.copy(effects = Effects(audience = true)), shot.bounds), d, 1000.0)
-        assertNotEquals(withWindow.toList(), r.pixels.toList())
         r.render(scene, Scene.Shot(st.copy(effects = Effects()), shot.bounds), d, 1000.0)
         assertNotEquals(withWindow.toList(), r.pixels.toList())
         r.dispose()

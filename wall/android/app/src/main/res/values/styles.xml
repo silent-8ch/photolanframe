@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="WallTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+    <!-- Android 4.4 (API 19-20): Holo. API 21+ uses values-v21. -->
+    <style name="WallTheme" parent="@android:style/Theme.Holo.NoActionBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorAccent">#3CB44B</item>
     </style>
 </resources>

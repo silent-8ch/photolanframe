@@ -21,30 +21,53 @@ class MotionTest {
         return out
     }
 
-    @Test fun driftOffReproducesV2Exactly() {
-        val cases = listOf(
-            Triple(RectD(0.0, 0.0, 100.0, 100.0), 200, 100),
-            Triple(RectD(-9.864366336699044, 4.504924675613495, 180.03, 163.78), 2048, 1365),
-            Triple(RectD(5.5, -2.25, 123.456, 7.89), 3, 7),
-            Triple(RectD(0.0, 0.0, 33.3333333, 71.7), 1365, 2048)
+    @Test fun specTestVectorsWithDriftOff() {
+        val b = RectD(0.0, 0.0, 300.0, 100.0)
+        // picture, view, expected s, cx, cy (PROTOCOL.md, "Placement")
+        val rows = listOf(
+            listOf(1000.0, 1000.0, 1.0, 0.5, 0.5, 0.1, 0.5, 0.5),
+            listOf(1000.0, 1000.0, 1.0, 0.0, 0.5, 0.1, -0.5, 0.5),
+            listOf(1000.0, 1000.0, 1.0, 1.0, 0.5, 0.1, 1.5, 0.5),
+            listOf(3000.0, 500.0, 1.0, 0.5, 0.0, 0.1, 0.5, 0.0),
+            listOf(1000.0, 1000.0, 4.0, 0.0, 0.25, 0.4, 0.375, 0.3125)
         )
-        val views = listOf(ViewState(), ViewState(2.0, 0.0, 1.0), ViewState(7.3, 0.31, 0.77), ViewState(50.0, 0.5, 0.5))
-        val v2 = DoubleArray(3)
-        for ((b, iw, ih) in cases) for (v in views) for (w in listOf(0.0, 1.796e12, 1.796e12 + 12_345.0)) {
-            val p = place(b, iw, ih, v, false, 17, 1_000_000, w)
-            Placement.compute(b, iw, ih, v.zoom, v.cx, v.cy, false, w / 1000.0, v2)
+        for (r in rows) for (w in listOf(0.0, 1.796e12 + 12_345.0)) {
+            val p = place(b, r[0].toInt(), r[1].toInt(), ViewState(r[2], r[3], r[4]), false, 17, 1_000_000, w)
+            assertEquals(r[5], p[Motion.SCALE], eps)
+            assertEquals(r[6], p[Motion.CX], eps)
+            assertEquals(r[7], p[Motion.CY], eps)
             assertEquals(0.0, p[Motion.THETA], 0.0)
-            assertEquals(v2[Placement.SCALE], p[Motion.SCALE], 0.0)
-            // v2's top-left is B.centre - c * size * s
-            assertEquals(v2[Placement.LEFT], b.centerX - p[Motion.CX] * iw * p[Motion.SCALE], 0.0)
-            assertEquals(v2[Placement.TOP], b.centerY - p[Motion.CY] * ih * p[Motion.SCALE], 0.0)
         }
-        // and with the default view that is the original cover formula
-        val b = RectD(-3.0, -8.0, 77.0, 70.0)
-        val p = place(b, 1600, 1200, ViewState(), false, 1, 0, 5e11)
-        val old = Geometry.imageRectMm(b, 1600, 1200)
-        assertEquals(old.left, b.centerX - p[Motion.CX] * 1600 * p[Motion.SCALE], 0.0)
-        assertEquals(old.top, b.centerY - p[Motion.CY] * 1200 * p[Motion.SCALE], 0.0)
+        // zoom is clamped 1…8
+        assertEquals(0.8, place(b, 1000, 1000, ViewState(50.0, 0.5, 0.5), false, 1, 0, 0.0)[Motion.SCALE], eps)
+        assertEquals(0.1, place(b, 1000, 1000, ViewState(0.2, 0.5, 0.5), false, 1, 0, 0.0)[Motion.SCALE], eps)
+        // with drift on the size leaves room for the largest sway
+        assertEquals(0.09299069354730463, Motion.scale(b, 1000, 1000, 1.0, true), eps)
+    }
+
+    @Test fun withDriftOffTheWholePictureIsInsideTheWallAndCentred() {
+        val xy = DoubleArray(2)
+        for (b in listOf(RectD(-9.8, 4.5, 180.03, 163.78), RectD(5.5, -2.25, 123.456, 7.89), RectD(0.0, 0.0, 33.3, 71.7))) {
+            for ((iw, ih) in listOf(2048 to 1365, 3 to 7, 1365 to 2048)) {
+                val p = place(b, iw, ih, ViewState(), false, 3, 0, 5e11)
+                assertEquals(0.5, p[Motion.CX], eps); assertEquals(0.5, p[Motion.CY], eps)
+                // it touches the wall on one axis and is inside on the other
+                assertEquals(1.0, max(iw * p[Motion.SCALE] / b.width, ih * p[Motion.SCALE] / b.height), 1e-12)
+                for (pan in listOf(ViewState(1.0, 0.0, 0.0), ViewState(1.0, 1.0, 1.0), ViewState(1.0, 0.2, 0.9))) {
+                    val q = place(b, iw, ih, pan, false, 3, 0, 5e11)
+                    for (u in listOf(0.0, 1.0)) for (v in listOf(0.0, 1.0)) {
+                        Motion.worldPoint(b, iw, ih, q, u, v, xy)
+                        assertTrue(xy[0] >= b.left - 1e-9 && xy[0] <= b.right + 1e-9 && xy[1] >= b.top - 1e-9 && xy[1] <= b.bottom + 1e-9)
+                    }
+                }
+            }
+        }
+        // panning reaches both ends of the spare room: a square picture on a 3:1 wall
+        val b = RectD(0.0, 0.0, 300.0, 100.0)
+        Motion.worldPoint(b, 1000, 1000, place(b, 1000, 1000, ViewState(1.0, 0.0, 0.5), false, 1, 0, 0.0), 1.0, 0.5, xy)
+        assertEquals(300.0, xy[0], 1e-9) // view.cx 0: the picture is at the right end
+        Motion.worldPoint(b, 1000, 1000, place(b, 1000, 1000, ViewState(1.0, 1.0, 0.5), false, 1, 0, 0.0), 0.0, 0.5, xy)
+        assertEquals(0.0, xy[0], 1e-9)
     }
 
     @Test fun poseSequenceComesFromTheHash() {
@@ -53,26 +76,27 @@ class MotionTest {
             val r = rev.toInt()
             // at τ = 0 the pose is exactly pose 0
             Motion.pose(rev, 0.0, pose)
-            assertEquals(1.15 + 0.85 * Hash.hash(r, 0), pose[0], eps)
+            assertEquals(1.0, pose[0], 0.0) // drift never zooms
             assertEquals(Hash.hash(r, 1), pose[1], eps)
             assertEquals(Hash.hash(r, 2), pose[2], eps)
             // at τ = 45 s it is exactly pose 3
             Motion.pose(rev, 45.0, pose)
-            assertEquals(1.15 + 0.85 * Hash.hash(r, 9), pose[0], eps)
+            assertEquals(1.0, pose[0], 0.0)
             assertEquals(Hash.hash(r, 10), pose[1], eps)
             assertEquals(Hash.hash(r, 11), pose[2], eps)
             // halfway through a move the smoothstep is 0.5
             Motion.pose(rev, 22.5, pose)
-            assertEquals(1.15 + 0.85 * (Hash.hash(r, 3) + Hash.hash(r, 6)) / 2, pose[0], eps)
+            assertEquals(1.0, pose[0], 0.0)
             assertEquals((Hash.hash(r, 4) + Hash.hash(r, 7)) / 2, pose[1], eps)
             // a quarter of the way: e = 0.25² (3 - 0.5) = 0.15625
             Motion.pose(rev, 3.75, pose)
             assertEquals(Hash.hash(r, 2) + (Hash.hash(r, 5) - Hash.hash(r, 2)) * 0.15625, pose[2], eps)
-            assertTrue(pose[0] >= 1.15 && pose[0] <= 2.0)
+            assertEquals(1.0, pose[0], 0.0)
         }
-        // rev 7 pose 1 uses hash(7, 3), a spec test vector
+        // rev 7 pose 1 centres on hash(7, 4) and hash(7, 5); its zoom is 1 like every pose
         Motion.pose(7, 15.0, pose)
-        assertEquals(1.15 + 0.85 * 0.6220613436307758, pose[0], eps)
+        assertEquals(1.0, pose[0], 0.0)
+        assertEquals(Hash.hash(7, 4), pose[1], eps)
         // different pictures take different paths
         val a = DoubleArray(3); val b = DoubleArray(3)
         Motion.pose(1, 20.0, a); Motion.pose(2, 20.0, b)
@@ -81,19 +105,14 @@ class MotionTest {
         assertEquals(2.5, Motion.tau(11_500.0, 9_000), 0.0)
     }
 
-    @Test fun swayAngleAndCoverFactor() {
+    @Test fun swayAngle() {
         assertEquals(Math.toRadians(1.5 * sin(0.7)), Motion.theta(0.0), eps)
         assertEquals(Math.toRadians(3.0 + 1.5 * sin(2 * PI * 7.25 / 47 + 0.7)), Motion.theta(7.25), eps)
         var maxAbs = 0.0
         var t = 0.0
         while (t < 29.0 * 47.0) { maxAbs = max(maxAbs, abs(Motion.theta(t))); t += 0.25 }
-        assertTrue(maxAbs <= Math.toRadians(4.5) + 1e-12 && maxAbs > Math.toRadians(4.0))
-        val b = RectD(0.0, 0.0, 300.0, 100.0)
-        val th = Math.toRadians(3.0)
-        assertEquals(cos(th) + sin(th) * 3.0, Motion.coverFactor(th, b), eps)
-        assertEquals(Motion.coverFactor(th, b), Motion.coverFactor(-th, b), eps)
-        assertEquals(Motion.coverFactor(th, b), Motion.coverFactor(th, RectD(0.0, 0.0, 100.0, 300.0)), eps)
-        assertEquals(1.0, Motion.coverFactor(0.0, b), eps)
+        assertTrue(maxAbs <= Motion.MAX_THETA + 1e-12 && maxAbs > Math.toRadians(4.0))
+        assertEquals(Math.toRadians(4.5), Motion.MAX_THETA, 0.0)
     }
 
     @Test fun placementForAFixedRevTauAndTimeMatchesTheSpecFormulas() {
@@ -110,46 +129,64 @@ class MotionTest {
                 val p = tau / 15 - k
                 val e = p * p * (3 - 2 * p)
                 fun lerp(a: Double, c: Double) = a + (c - a) * e
-                val zp = lerp(1.15 + 0.85 * Hash.hash(r, 3 * k), 1.15 + 0.85 * Hash.hash(r, 3 * k + 3))
                 val cxp = lerp(Hash.hash(r, 3 * k + 1), Hash.hash(r, 3 * k + 4))
                 val cyp = lerp(Hash.hash(r, 3 * k + 2), Hash.hash(r, 3 * k + 5))
                 val t = w / 1000
                 val theta = Math.toRadians(3.0 * sin(2 * PI * t / 29) + 1.5 * sin(2 * PI * t / 47 + 0.7))
                 val c = cos(abs(theta)); val n = sin(abs(theta))
-                val f = c + n * max(b.width, b.height) / min(b.width, b.height)
-                val s0 = max(b.width / iw, b.height / ih)
-                val z = (view.zoom * zp).coerceIn(1.0, 8.0) * f
-                val s = s0 * z
-                val halfW = (b.width * c + b.height * n) / (2 * iw * s)
-                val halfH = (b.width * n + b.height * c) / (2 * ih * s)
-                val cx = if (halfW >= 0.5) 0.5 else (cxp + (view.cx - 0.5)).coerceIn(halfW, 1 - halfW)
-                val cy = if (halfH >= 0.5) 0.5 else (cyp + (view.cy - 0.5)).coerceIn(halfH, 1 - halfH)
+                val cm = cos(Math.toRadians(4.5)); val nm = sin(Math.toRadians(4.5))
+                val s0 = min(b.width / (iw * cm + ih * nm), b.height / (iw * nm + ih * cm))
+                val s = s0 * view.zoom.coerceIn(1.0, 8.0)
+                val pw = iw * s; val ph = ih * s
+                val rx = abs(b.width / 2 - (pw * c + ph * n) / 2)
+                val ry = abs(b.height / 2 - (pw * n + ph * c) / 2)
+                val dx = (1 - 2 * (cxp + (view.cx - 0.5)).coerceIn(0.0, 1.0)) * rx
+                val dy = (1 - 2 * (cyp + (view.cy - 0.5)).coerceIn(0.0, 1.0)) * ry
+                val cx = 0.5 - (dx * cos(theta) + dy * sin(theta)) / pw
+                val cy = 0.5 - (-dx * sin(theta) + dy * cos(theta)) / ph
                 val got = place(b, iw, ih, view, true, rev, at, w)
                 assertEquals(cx, got[Motion.CX], eps)
                 assertEquals(cy, got[Motion.CY], eps)
                 assertEquals(s, got[Motion.SCALE], eps)
                 assertEquals(theta, got[Motion.THETA], eps)
+                // the picture's centre is at B's centre + (dX, dY)
+                val xy = DoubleArray(2)
+                Motion.worldPoint(b, iw, ih, got, 0.5, 0.5, xy)
+                assertEquals(b.centerX + dx, xy[0], 1e-9); assertEquals(b.centerY + dy, xy[1], 1e-9)
             }
         }
     }
 
-    @Test fun theRotatedPictureAlwaysCoversTheWall() {
-        val uv = DoubleArray(2)
+    @Test fun theSwayingPictureStaysInsideTheWallAndTravels() {
+        val xy = DoubleArray(2)
         for (b in listOf(RectD(0.0, 0.0, 300.0, 140.0), RectD(-50.0, 10.0, 60.0, 200.0), RectD(0.0, 0.0, 100.0, 100.0))) {
             for ((iw, ih) in listOf(1600 to 1200, 800 to 2000, 640 to 480)) {
-                for (view in listOf(ViewState(), ViewState(1.0, 0.0, 0.0), ViewState(3.0, 1.0, 0.2))) {
+                for (view in listOf(ViewState(), ViewState(1.0, 0.0, 0.0), ViewState(1.0, 1.0, 0.2))) {
                     var w = 1_000_000.0
+                    var size = -1.0
                     while (w < 1_000_000.0 + 200_000.0) {
                         val p = place(b, iw, ih, view, true, 5, 1_000_000, w)
-                        for (x in listOf(b.left, b.right)) for (y in listOf(b.top, b.bottom)) {
-                            Motion.pictureFraction(b, iw, ih, p, x, y, uv)
-                            assertTrue("corner outside picture: $uv", uv[0] >= -1e-9 && uv[0] <= 1 + 1e-9 && uv[1] >= -1e-9 && uv[1] <= 1 + 1e-9)
+                        if (size < 0) size = p[Motion.SCALE]
+                        assertEquals("the size never pulses", size, p[Motion.SCALE], 0.0)
+                        for (u in listOf(0.0, 1.0)) for (v in listOf(0.0, 1.0)) {
+                            Motion.worldPoint(b, iw, ih, p, u, v, xy)
+                            assertTrue(
+                                "corner outside the wall: ${xy[0]}, ${xy[1]}",
+                                xy[0] >= b.left - 1e-9 && xy[0] <= b.right + 1e-9 && xy[1] >= b.top - 1e-9 && xy[1] <= b.bottom + 1e-9
+                            )
                         }
                         w += 1_777.0
                     }
                 }
             }
         }
+        // a square picture on a 3:1 wall wanders along it
+        val b = RectD(0.0, 0.0, 300.0, 100.0)
+        val xs = (0 until 40).map { i ->
+            Motion.worldPoint(b, 1000, 1000, place(b, 1000, 1000, ViewState(), true, 5, 0, i * 15_000.0), 0.5, 0.5, xy)
+            xy[0]
+        }
+        assertTrue(xs.maxOrNull()!! - xs.minOrNull()!! > 120.0)
     }
 
     @Test fun worldAndPictureCoordinatesAreInverseAndRotationIsClockwise() {
@@ -193,5 +230,12 @@ class MotionTest {
         val far = Motion.pinchView(b, iw, ih, 4.0, 10.0, 0.5, 0.5, -9000.0, 9000.0, true, 9, at, w)
         assertEquals(8.0, far.zoom, 0.0)
         assertTrue(far.cx in 0.0..1.0 && far.cy in 0.0..1.0)
+        // a picture with the wall's shape and no zoom has nowhere to go: the view stays centred
+        val still = Motion.pinchView(b, 2000, 1000, 1.0, 1.0, 0.2, 0.2, 150.0, 80.0, false, 9, at, w)
+        assertEquals(ViewState(1.0, 0.5, 0.5), still)
+        // a small picture is dragged along the wall: 1000 x 1000 on 200 x 100 is 100 mm wide, 50 mm of travel each way
+        val dragged = Motion.pinchView(b, 1000, 1000, 1.0, 1.0, 0.5, 0.5, 125.0, 50.0, false, 9, at, w)
+        assertEquals(0.25, dragged.cx, 1e-12)
+        assertEquals(0.5, dragged.cy, 1e-12)
     }
 }

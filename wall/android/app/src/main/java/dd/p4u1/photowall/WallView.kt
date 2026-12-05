@@ -118,9 +118,9 @@ class WallView(context: Context, private val ctl: WallController, private val ho
 
     override fun onDraw(canvas: Canvas) {
         if (width == 0 || height == 0) return
-        if (!isArrange() && ctl.streamPlayer?.showing == true) {
-            // The host's video is playing underneath: draw nothing over it (except the debug HUD) and
-            // run no local animation at all.
+        if (!isArrange() && (ctl.cameraShowing || ctl.streamPlayer?.showing == true)) {
+            // The camera preview or the host's video is playing underneath: draw nothing over it (except
+            // the debug HUD) and run no local animation at all.
             removeCallbacks(frameTick)
             if (ctl.debugHud) {
                 photo.drawHudOnly(canvas)

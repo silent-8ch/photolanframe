@@ -64,7 +64,6 @@ object DesktopHost {
             screenSupport = screens
         )
         scene.server = server
-        server.senseListener = scene::onSense
         screens?.host = server
         var streamServer: StreamServer? = null
         var webServer: WebFrameServer? = null

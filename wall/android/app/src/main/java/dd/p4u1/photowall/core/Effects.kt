@@ -22,10 +22,10 @@ data class Effects(
     val transition: String = Fx.FADE,
     val overlay: String = Fx.NONE,
     val ball: Boolean = false,
-    /** The simulated audience whose eyes follow the person in front of the wall (desktop host only). */
-    val audience: Boolean = false,
-    /** The head-tracked 3D window (desktop host only); wins over [audience]. */
-    val window: Boolean = false
+    /** The 3D window (desktop host only). */
+    val window: Boolean = false,
+    /** The bouncing clock (v6). */
+    val clock: Boolean = false
 )
 
 /** A `setEffects` message: only the valid fields it carried. */
@@ -34,12 +34,12 @@ data class EffectsPatch(
     val transition: String? = null,
     val overlay: String? = null,
     val ball: Boolean? = null,
-    val audience: Boolean? = null,
-    val window: Boolean? = null
+    val window: Boolean? = null,
+    val clock: Boolean? = null
 ) {
     fun applyTo(e: Effects): Effects = Effects(
         drift ?: e.drift, transition ?: e.transition, overlay ?: e.overlay, ball ?: e.ball,
-        audience ?: e.audience, window ?: e.window
+        window ?: e.window, clock ?: e.clock
     )
 }
 

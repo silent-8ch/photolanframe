@@ -16,9 +16,12 @@ final class WallViewController: UIViewController, WallClientDelegate {
     private var localPhotoOverride = false
     private var appliedBrightness: CGFloat?
     private var statsTimer: Timer?
-    /// Front-camera face sensing (PROTOCOL.md "Camera sensing").
-    private let sensor = FaceSensor()
-    private var senseRate = SenseRate()
+    /// PROTOCOL.md "Tilt".
+    private let gravitySensor = GravitySensor()
+    /// PROTOCOL.md "Camera turn".
+    private let cameraView = CameraTurnView(frame: .zero)
+    private var appActive = false
+    private lazy var chimePlayer = ChimePlayer()
     private var senseTimer: Timer?
     private let launchTime = ProcessInfo.processInfo.systemUptime
     private var streamReason = ""
@@ -42,7 +45,8 @@ final class WallViewController: UIViewController, WallClientDelegate {
     deinit {
         statsTimer?.invalidate()
         senseTimer?.invalidate()
-        sensor.stop()
+        gravitySensor.stop()
+        cameraView.setRunning(false)
     }
 
     override func viewDidLoad() {
@@ -68,6 +72,8 @@ final class WallViewController: UIViewController, WallClientDelegate {
             return (client.clockOffsetMs, client.clockRttMs)
         }
         stage.showsHUD = Settings.debugHUD
+        cameraView.onVisibilityChanged = { [weak self] in self?.updateStatusLabel() }
+        stage.installCameraView(cameraView)
         contentView.addSubview(stage)
 
         statusLabel.textColor = UIColor(white: 1, alpha: 0.6)
@@ -114,14 +120,10 @@ final class WallViewController: UIViewController, WallClientDelegate {
             statsTimer = Timer.scheduledTimer(withTimeInterval: DeviceStats.interval, repeats: true) { [weak self] _ in
                 self?.sendDeviceStats()
             }
-            // Camera sensing: reports as frames are analysed; a status that isn't ok (including
-            // `off` while `state.cameras` is false) is repeated by this timer (the rate limit
-            // makes it one every 5 s).
-            sensor.interface = Rotation.orientation(for: rotation)
-            sensor.onReport = { [weak self] report, at in self?.sendSense(report, at: at) }
+            // Tilt: gravity once a second after hello.
+            gravitySensor.interface = Rotation.orientation(for: rotation)
             senseTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                guard let self = self, let report = self.sensor.latest, report.status != .ok else { return }
-                self.sendSense(report, at: ProcessInfo.processInfo.systemUptime)
+                self?.sendSense()
             }
         }
         render()
@@ -164,7 +166,7 @@ final class WallViewController: UIViewController, WallClientDelegate {
         guard value != rotation else { return }
         rotation = value
         Settings.rotation = value
-        sensor.interface = Rotation.orientation(for: value)
+        gravitySensor.interface = Rotation.orientation(for: value)
         applyOrientation()
     }
 
@@ -193,12 +195,15 @@ final class WallViewController: UIViewController, WallClientDelegate {
         appliedBrightness = nil
         applyBrightness()
         client.retryNow()
-        // The camera itself runs only while the host's state has `cameras` true.
-        if !isRunningTests { sensor.start() }
+        appActive = true
+        if !isRunningTests { gravitySensor.start() }
+        updateCamera()
     }
 
     func appDidEnterBackground() {
-        sensor.stop()
+        appActive = false
+        gravitySensor.stop()
+        updateCamera()
     }
 
     // MARK: Rendering
@@ -238,12 +243,21 @@ final class WallViewController: UIViewController, WallClientDelegate {
             streamReason = why
             NSLog("PW: stream %@", why)
         }
+        updateCamera()
         updateStatusLabel()
+    }
+
+    /// Camera turn: runs the front camera's preview exactly while the state asks for it in photo
+    /// mode with the app active; otherwise the camera is released.
+    private func updateCamera() {
+        cameraView.interface = Rotation.orientation(for: rotation)
+        cameraView.setRunning(!isRunningTests
+            && CameraTurn.shouldRun(cameras: client.state?.cameras, mode: mode, active: appActive))
     }
 
     /// A small status line, only while disconnected and only over the idle animation.
     private func updateStatusLabel() {
-        if mode == .photo && stage.isShowingIdle && !client.isConnected {
+        if mode == .photo && stage.isShowingIdle && !client.isConnected && cameraView.isHidden {
             statusLabel.isHidden = false
             statusLabel.text = "\(client.statusText)\nLong-press to enter the host address"
         } else {
@@ -289,20 +303,15 @@ final class WallViewController: UIViewController, WallClientDelegate {
                                              uptimeS: ProcessInfo.processInfo.systemUptime - launchTime)))
     }
 
-    private func sendSense(_ report: SenseReport, at time: Double) {
-        guard client.isConnected, client.currentHello != nil,
-              senseRate.shouldSend(status: report.status, now: time) else { return }
-        senseRate.didSend(status: report.status, now: time)
-        var report = report
-        report.gravity = sensor.gravity
-        client.send(.sense(report))
+    private func sendSense() {
+        guard client.isConnected, client.currentHello != nil else { return }
+        client.send(.sense(gravity: gravitySensor.gravity))
     }
 
     // MARK: WallClientDelegate
 
     func wallClient(_ client: WallClient, didUpdate state: WallState) {
         localPhotoOverride = false
-        sensor.cameras = state.cameras
         adoptRotation(from: state)
         imageStore.sync(image: state.image, host: client.connectedHost)
         render()
@@ -316,6 +325,10 @@ final class WallViewController: UIViewController, WallClientDelegate {
 
     func wallClient(_ client: WallClient, didReceiveRippleAt x: Double, y: Double, at: Double) {
         stage.addRipple(x: x, y: y, at: at)
+    }
+
+    func wallClient(_ client: WallClient, didReceiveChime event: ChimeEvent) {
+        chimePlayer.play(event, deviceId: Settings.deviceId, clockOffsetMs: client.clockOffsetMs)
     }
 
     func wallClientDidChangeConnection(_ client: WallClient) {

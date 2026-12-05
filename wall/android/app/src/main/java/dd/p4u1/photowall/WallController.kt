@@ -15,6 +15,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
+import dd.p4u1.photowall.core.ChimeEvent
+import dd.p4u1.photowall.core.Chimes
 import dd.p4u1.photowall.core.DeviceStats
 import dd.p4u1.photowall.core.DeviceStatsCodec
 import dd.p4u1.photowall.core.FrameClient
@@ -34,8 +36,7 @@ import dd.p4u1.photowall.core.Mode
 import dd.p4u1.photowall.core.PhysicalSize
 import dd.p4u1.photowall.core.Protocol
 import dd.p4u1.photowall.core.Rotation
-import dd.p4u1.photowall.core.SenseCodec
-import dd.p4u1.photowall.core.SenseReport
+import dd.p4u1.photowall.core.Tilt
 import dd.p4u1.photowall.core.Vec3
 import dd.p4u1.photowall.core.WallState
 import java.io.File
@@ -133,6 +134,7 @@ class WallController(private val app: Context) {
     private var started = false
     @Volatile private var server: HostServer? = null
     @Volatile private var client: FrameClient? = null
+    private val chimes = ChimePlayer(app)
     private var imageSync: ImageSync? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var stateSavePending = false
@@ -153,18 +155,20 @@ class WallController(private val app: Context) {
         }
     }
 
-    /** The camera's latest report ([FaceSensor]); null while it is not sensing. */
-    private var sense: SenseReport? = null
-    /** [sense] has not been sent yet. */
-    private var senseFresh = false
-    private var senseSentAt = 0L
-    private var senseSentStatus: String? = null
-    private val senseTick = Runnable { flushSense() }
-    /** The latest averaged gravity (main thread), sent with every `sense`, even a repeated status. */
+    /** PROTOCOL.md, "Tilt": gravity goes to the host once a second while connected and in the foreground. */
+    private val senseTick = object : Runnable {
+        override fun run() {
+            sendSense()
+            main.postDelayed(this, Tilt.INTERVAL_MS)
+        }
+    }
+    /** The latest averaged gravity (main thread; null when unknown), set while an activity can measure it. */
     var senseGravity: (() -> Vec3?)? = null
-    /** `cameras` of the latest `state` received from the host; false until one arrives (never from the cache). */
+    /** `cameras` of the latest `state` received on the current connection; false until one arrives (never from the cache). */
     var camerasOn = false
         private set
+    /** The activity's camera preview is on screen (PROTOCOL.md, "Camera turn"): the local layer hides itself. */
+    var cameraShowing = false
 
     /** The view drew one local frame (feeds the `fps` of `deviceStats`). */
     fun noteFrame() {
@@ -220,7 +224,6 @@ class WallController(private val app: Context) {
                     if (gen == generation) {
                         connected = true
                         hostAddress = host.address
-                        flushSense() // a pending status (such as `off`) goes out right away
                         notifyChanged()
                     }
                 }
@@ -230,6 +233,7 @@ class WallController(private val app: Context) {
                 main.post {
                     if (gen == generation) {
                         connected = false
+                        camerasOn = false // a camera turn resumes only when the host says so again
                         notifyChanged()
                     }
                 }
@@ -248,13 +252,18 @@ class WallController(private val app: Context) {
                     if (gen == generation && ripples.add(x, y, at, wallTimeMs())) notifyChanged()
                 }
             }
+
+            override fun onChime(event: ChimeEvent) {
+                main.post { if (gen == generation) playChime(event) }
+            }
         })
         client = c
         surface?.let { c.setHello(Protocol.hello(it)) }
         c.start()
         main.removeCallbacks(statsTick)
         main.postDelayed(statsTick, STATS_INTERVAL_MS)
-        flushSense()
+        main.removeCallbacks(senseTick)
+        main.postDelayed(senseTick, Tilt.INTERVAL_MS)
         notifyChanged()
     }
 
@@ -267,6 +276,7 @@ class WallController(private val app: Context) {
         main.removeCallbacks(senseTick)
         client?.stop()
         client = null
+        chimes.stop()
         imageSync?.stop()
         imageSync = null
         nsd.unregister()
@@ -305,6 +315,16 @@ class WallController(private val app: Context) {
     fun setActive(value: Boolean) {
         active = value
         picture?.gif?.setPaused(!value || streamingNow)
+    }
+
+    /** A `chime` event: this device's notes at their wall times (none when it is not a player). */
+    private fun playChime(event: ChimeEvent) {
+        chimes.play(Chimes.schedule(event, deviceId, wallTimeMs()), event.volume)
+    }
+
+    /** Stops any chime and releases its audio track (the activity is going away). */
+    fun releaseAudio() {
+        chimes.stop()
     }
 
     /** Wall time W (ms): local wall clock plus the estimated host offset (0 until synced). */
@@ -633,37 +653,10 @@ class WallController(private val app: Context) {
         wifiLock = null
     }
 
-    /**
-     * PROTOCOL.md, "Camera sensing": the camera's latest report (main thread), or null when sensing
-     * stopped. Sent while connected, at most one per 200 ms; a status other than `ok` is repeated every 5 s.
-     */
-    fun reportSense(r: SenseReport?) {
-        sense = r
-        senseFresh = r != null
-        flushSense()
-    }
-
-    private fun flushSense() {
-        main.removeCallbacks(senseTick)
-        val r = sense ?: return
-        val ok = r.status == SenseCodec.OK
-        if (ok && !senseFresh) return
-        val now = SystemClock.elapsedRealtime()
-        val gap = if (ok || r.status != senseSentStatus) SenseCodec.INTERVAL_MS else SenseCodec.IDLE_INTERVAL_MS
-        val due = if (senseSentAt == 0L) now else senseSentAt + gap
-        if (now < due) {
-            main.postDelayed(senseTick, due - now)
-            return
-        }
-        senseFresh = false
-        val c = client
-        if (c != null && connected) {
-            val g = senseGravity?.invoke()
-            c.send(SenseCodec.encode(if (g != null) r.copy(gravity = g) else r))
-            senseSentAt = now
-            senseSentStatus = r.status
-        }
-        if (!ok) main.postDelayed(senseTick, SenseCodec.IDLE_INTERVAL_MS)
+    private fun sendSense() {
+        val gravity = senseGravity ?: return
+        if (!active || !connected) return
+        client?.send(Tilt.encode(gravity()))
     }
 
     /** PROTOCOL.md, "Device stats": battery, temperature, thermal state, render fps, mode, uptime. */

@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "dd.p4u1.photowall"
-        minSdk = 21
+        minSdk = 19
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
@@ -45,16 +45,6 @@ android {
 }
 
 dependencies {
-    // Camera sensing (PROTOCOL.md): CameraX front-camera analysis + ML Kit's bundled (offline) face model.
-    // 1.4.x is the last CameraX line that supports minSdk 21 (newer lines raise it).
-    val camerax = "1.4.2"
-    //noinspection GradleDependency
-    implementation("androidx.camera:camera-core:$camerax")
-    //noinspection GradleDependency
-    implementation("androidx.camera:camera-camera2:$camerax")
-    //noinspection GradleDependency
-    implementation("androidx.camera:camera-lifecycle:$camerax")
-    implementation("com.google.mlkit:face-detection:16.1.7")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

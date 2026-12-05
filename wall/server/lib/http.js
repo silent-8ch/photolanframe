@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { pipeline } = require('node:stream');
 const { sanitizeFilename, looksLikeImage, placeUnique, isVideo } = require('./pictures');
 const { RATINGS, cleanQuery, isGiphyKey } = require('./giphy');
-const { validateAudio, validateBrightness, validateCalibrate, validateCameras, validateEffects, validateScreen, validateSeek, validateView } = require('./wall');
+const { validateAudio, validateBrightness, validateCameras, validateChimeNow, validateChimes, validateDeviceChimes, validateEffects, validateScreen, validateSeek, validateView } = require('./wall');
 
 const SOURCES = ['folder', 'giphy', 'both'];
 const REMOTE_GIPHY = /^\/remote\/giphy\/([A-Za-z0-9]{1,64})\.gif$/;
@@ -16,15 +16,6 @@ const REMOTE_GIPHY = /^\/remote\/giphy\/([A-Za-z0-9]{1,64})\.gif$/;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_JSON_BYTES = 64 * 1024;
-const LIB_DIR = __dirname;
-const VENDOR_DIR = path.join(__dirname, '..', 'public', 'vendor');
-// Script files the page loads: URL path -> file. Nothing else is served from these folders.
-const SCRIPTS = {
-  '/sense.js': { file: path.join(LIB_DIR, 'sense.js'), cache: 'no-cache' },
-  // three.js 0.187.0 (README.md, "Camera view"); the files only change with the version.
-  '/vendor/three.module.js': { file: path.join(VENDOR_DIR, 'three.module.js'), cache: 'private, max-age=86400' },
-  '/vendor/three.core.js': { file: path.join(VENDOR_DIR, 'three.core.js'), cache: 'private, max-age=86400' },
-};
 
 /** `imageOrigins`: where else the page may load pictures from (GIPHY's thumbnails). */
 function contentSecurityPolicy(imageOrigins = []) {
@@ -215,7 +206,7 @@ function ownHostNames() {
 /**
  * Builds the request handler. `ctl` is the application:
  *   status(), library, dir, rescan(), show(name), next(), prev(), pause(),
- *   resume(), applySettings({interval, shuffle}), deletePicture(name)
+ *   resume(), applySettings({interval, shuffle}), setCameras(on), deletePicture(name)
  */
 function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLOAD_BYTES, maxVideoBytes = MAX_VIDEO_BYTES, hostNames = ownHostNames(), imageOrigins = [] } = {}) {
   const page = fs.readFileSync(pagePath);
@@ -362,7 +353,9 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
     '/api/view': validateView,
     '/api/brightness': validateBrightness,
     '/api/audio': validateAudio,
-    '/api/cameras': validateCameras,
+    '/api/chimes': validateChimes,
+    '/api/chime': validateChimeNow,
+    '/api/device-chimes': validateDeviceChimes,
   };
 
   function api(req, res, pathname, query) {
@@ -371,15 +364,9 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
       if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET');
       return sendJson(res, 200, ctl.status());
     }
-    if (pathname === '/api/sense') {
-      // Live camera reports, as Server-Sent Events.
-      if (method !== 'GET') return methodNotAllowed(res, 'GET');
-      if (!ctl.sense || !ctl.sense.attach(req, res)) return sendError(res, 503, 'Too many live views open');
-      return;
-    }
 
     const isDelete = pathname.startsWith('/api/pictures/');
-    const posts = ['/api/show', '/api/next', '/api/prev', '/api/pause', '/api/resume', '/api/settings', '/api/upload', '/api/seek', '/api/screen', '/api/calibrate', ...Object.keys(WALL)];
+    const posts = ['/api/show', '/api/next', '/api/prev', '/api/pause', '/api/resume', '/api/settings', '/api/upload', '/api/seek', '/api/screen', '/api/cameras', ...Object.keys(WALL)];
     if (!isDelete && !posts.includes(pathname)) return sendError(res, 404, 'Not found');
     const want = isDelete ? 'DELETE' : 'POST';
     if (method !== want) return methodNotAllowed(res, want);
@@ -401,14 +388,12 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
     readJson(req, (err, body) => {
       if (err) return rejectBody(req, res, err.status || 400, err.message);
       switch (pathname) {
-        case '/api/calibrate': {
-          // Answered with the host's reply, not the status.
-          const checked = validateCalibrate(body);
+        case '/api/cameras': {
+          // A setting of the feed's slideshow, not a message to the wall.
+          const checked = validateCameras(body);
           if (checked.error) return sendError(res, 400, checked.error);
-          return void ctl.calibrate(checked.message).then(
-            ({ code, body: reply }) => sendJson(res, code, reply),
-            () => sendError(res, 500, 'Internal error'),
-          );
+          ctl.setCameras(checked.on);
+          break;
         }
         case '/api/screen': {
           const checked = validateScreen(body, ctl.displays());
@@ -430,10 +415,19 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
           if (!ctl.show(key)) return sendError(res, 404, 'No such picture');
           break;
         }
+        case '/api/device-chimes': {
+          const checked = WALL[pathname](body);
+          if (checked.error) return sendError(res, 400, checked.error);
+          const result = ctl.deviceSend(checked.message);
+          if (result === 'offline') return sendError(res, 503, 'Not connected to the wall');
+          if (result === 'unknown') return sendError(res, 404, 'No such device');
+          break;
+        }
         case '/api/effects':
         case '/api/view':
         case '/api/audio':
-        case '/api/cameras':
+        case '/api/chimes':
+        case '/api/chime':
         case '/api/brightness': {
           const checked = WALL[pathname](body);
           if (checked.error) return sendError(res, 400, checked.error);
@@ -491,10 +485,6 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
           'X-Frame-Options': 'DENY',
         });
         return res.end(req.method === 'HEAD' ? undefined : page);
-      }
-      if (Object.hasOwn(SCRIPTS, pathname)) {
-        const script = SCRIPTS[pathname];
-        return sendFile(req, res, script.file, 'text/javascript; charset=utf-8', script.cache);
       }
       if (pathname.startsWith('/img/')) return picture(req, res, pathname.slice(5), false);
       if (pathname.startsWith('/thumb/')) return picture(req, res, pathname.slice(7), true);

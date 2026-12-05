@@ -34,7 +34,9 @@ data class Device(
     val bezelX: Double,
     val bezelY: Double,
     /** How far the device is physically turned clockwise from upright portrait: 0, 90, 180 or 270. */
-    val rotation: Int = 0
+    val rotation: Int = 0,
+    /** Whether this device plays its part of the chimes (v5); missing means true. */
+    val chimes: Boolean = true
 )
 
 data class ImageInfo(
@@ -86,10 +88,12 @@ data class WallState(
     val stats: Map<String, DeviceStats> = emptyMap(),
     /** Host side: the wall's down direction from the devices' gravity, null when none reports it. */
     val tilt: Vec3? = null,
-    /** Host side: the cameras' learnt corrections, null when not calibrated. */
-    val calibration: Calibration? = null,
-    /** Whether the frames' cameras run (PROTOCOL.md, "Turning the cameras on and off"); missing means false. */
-    val cameras: Boolean = false
+    /** A camera turn is on: frames show their own front camera (PROTOCOL.md, "Camera turn"); missing means false. */
+    val cameras: Boolean = false,
+    /** Westminster Quarters (v5); missing means the defaults. */
+    val chimes: ChimeSettings = ChimeSettings(),
+    /** Non-null exactly when effects.clock is on (v6). */
+    val clock: ClockSegment? = null
 ) {
     fun device(id: String): Device? = devices.firstOrNull { it.id == id }
 }

@@ -815,6 +815,45 @@ class HostServerIntegrationTest {
         c.await("state") { it.isNull("ball") }
     }
 
+    @Test fun clockTravelsOnTheHostsScheduleWithoutTouchingTheStateFile() {
+        val c = raw()
+        // a 300 x 8 mm screen: B = (-3,-8) 306 x 24, the plate is always 16.1 x 6.5, so the centre only has
+        // y = 3.25..4.75 to move in and the bounces come quickly even at 2.5 mm/s
+        c.send(Protocol.hello(Hello("wide", "wide", "ios", 3000, 80, 300.0, 8.0)))
+        val first = c.await("state")
+        assertTrue(first.isNull("clock"))
+        assertFalse(first.getJSONObject("effects").getBoolean("clock"))
+        fun clock(o: JSONObject): JSONObject? = o.optJSONObject("clock")
+        fun stateFileText(): String = runCatching { File(hostDir, "state.json").readText() }.getOrDefault("")
+        c.send("{\"type\":\"setEffects\",\"clock\":\"on\"}") // ignored: not a boolean
+        c.send(Protocol.setEffects(EffectsPatch(clock = true)))
+        val on = clock(c.await("state") { clock(it) != null })!!
+        assertEquals(150.0, on.getDouble("x"), 1e-9); assertEquals(4.0, on.getDouble("y"), 1e-9)
+        assertEquals(4.330127018922194, on.getDouble("vx"), 0.0); assertEquals(2.5, on.getDouble("vy"), 0.0)
+        assertEquals(0L, on.getLong("n"))
+        waitFor("persisted on") { stateFileText().contains("\"clock\":true") }
+        val written = File(hostDir, "state.json").lastModified()
+        // the bottom bounce at y = 8 − 3.25, τ = 0.75 / 2.5 = 0.3 s
+        val bounced = clock(c.await("state") { (clock(it)?.getLong("n") ?: 0L) == 1L })!!
+        assertEquals(150.0 + 4.330127018922194 * 0.3, bounced.getDouble("x"), 1e-9)
+        assertEquals(4.75, bounced.getDouble("y"), 1e-9)
+        assertEquals(4.330127018922194, bounced.getDouble("vx"), 0.0); assertEquals(-2.5, bounced.getDouble("vy"), 0.0)
+        assertEquals(on.getLong("at") + 300L, bounced.getLong("at"))
+        // the host broadcast it when it happened, not before
+        assertTrue(System.currentTimeMillis() >= bounced.getLong("at"))
+        // and keeps going: the top bounce is next, 1.5 mm and 0.6 s later
+        val second = clock(c.await("state") { (clock(it)?.getLong("n") ?: 0L) == 2L })!!
+        assertEquals(3.25, second.getDouble("y"), 1e-9)
+        assertEquals(2.5, second.getDouble("vy"), 0.0)
+        assertEquals(bounced.getLong("at") + 600L, second.getLong("at"))
+        // clock events are not written to disk
+        Thread.sleep(300)
+        assertEquals(written, File(hostDir, "state.json").lastModified())
+        assertFalse(JSONObject(stateFileText()).has("clock"))
+        c.send(Protocol.setEffects(EffectsPatch(clock = false)))
+        c.await("state") { it.isNull("clock") && !it.getJSONObject("effects").getBoolean("clock") }
+    }
+
     @Test fun floodOfViewChangesIsCoalescedButTheLastValueArrives() {
         val a = TestFrame("a").start()
         a.awaitState { it.device("a") != null }
@@ -1125,42 +1164,80 @@ class HostServerIntegrationTest {
         assertNull("a failing provider never breaks state", statsOf(c.await("state"), "tv"))
     }
 
-    // ---------------------------------------------------------------- camera sensing
+    // ---------------------------------------------------------------- tilt and camera turn
 
-    /** Pings [c] and counts the `sense` lines it receives before the pong. */
-    private fun sensesUntilPong(c: RawClient): Int {
-        c.send(Protocol.ping())
-        var got = 0
-        while (true) {
-            val o = c.readJson() ?: throw AssertionError("socket closed")
-            if (o.getString("type") == "pong") return got
-            if (o.getString("type") == "sense") got++
-        }
+    private fun tiltOf(c: RawClient): JSONObject? {
+        c.send(Protocol.getState())
+        return c.await("state").optJSONObject("tilt")
     }
 
-    @Test fun senseIsForwardedOnlyToWatchers() {
-        val watcher = raw()
-        watcher.send(SenseCodec.watchSense(true)) // works without hello
-        val bystander = raw()
-        bystander.hello("other")
-        bystander.await("state")
+    @Test fun senseGravityBecomesTiltAndIsNeverForwarded() {
+        val other = raw()
+        other.hello("other")
+        other.await("state")
         val cam = raw()
-        cam.send("{\"type\":\"sense\",\"status\":\"ok\",\"hfov\":60,\"vfov\":45,\"faces\":[]}") // before hello: ignored
+        cam.send(Tilt.encode(Vec3(0.0, 9.8, 0.0))) // before hello: ignored
+        cam.send(Protocol.getState())
+        assertTrue(cam.await("state").isNull("tilt"))
         cam.hello("cam")
         cam.await("state")
-        cam.send(SenseCodec.encode(SenseReport(SenseCodec.OK, 60.0, 45.0, listOf(SenseCodec.face(0.45, 0.4, 0.1, 0.2, 60.0, 45.0)))))
-        val s = watcher.await("sense")
-        assertEquals("cam", s.getString("id"))
-        assertEquals(1, s.getJSONArray("faces").length())
-        assertTrue(Math.abs(System.currentTimeMillis() - s.getLong("at")) < 5_000)
-        // the bystander frame never sees it
-        assertEquals(0, sensesUntilPong(bystander))
+        // leaning back 30°; fields an older client still sends are ignored
+        cam.send(
+            "{\"type\":\"sense\",\"status\":\"ok\",\"hfov\":60,\"vfov\":45," +
+                "\"faces\":[{\"x\":0.4,\"y\":0.4,\"w\":0.1,\"h\":0.2}],\"gravity\":[0,8.487,-4.9]}"
+        )
+        val tilt = tiltOf(cam)!!
+        assertEquals(30.0, tilt.getDouble("deg"), 0.1)
+        val down = tilt.getJSONArray("down")
+        assertEquals(0.0, down.getDouble(0), 1e-6)
+        assertEquals(Math.cos(Math.toRadians(30.0)), down.getDouble(1), 1e-3)
+        assertEquals(-0.5, down.getDouble(2), 1e-3)
+        // nobody is sent a `sense`, and gravity alone broadcasts nothing
+        val rev = server.snapshot().rev
+        other.send(Protocol.ping())
+        while (true) {
+            val o = other.readJson() ?: throw AssertionError("socket closed")
+            if (o.getString("type") == "pong") break
+            assertEquals("state", o.getString("type"))
+            assertTrue(o.getLong("rev") <= rev)
+        }
+        assertEquals(rev, server.snapshot().rev)
+        // invalid or null gravity means this device no longer reports any
+        cam.send("{\"type\":\"sense\",\"gravity\":[0,99,0]}")
+        assertNull(tiltOf(cam))
+        cam.send(Tilt.encode(Vec3(0.0, 9.8, 0.0)))
+        assertEquals(0.0, tiltOf(cam)!!.getDouble("deg"), 1e-9)
+        cam.send(Tilt.encode(null))
+        assertNull(tiltOf(cam))
+    }
 
-        watcher.send(SenseCodec.watchSense(false))
-        watcher.send(Protocol.ping()); watcher.await("pong")
-        cam.send(SenseCodec.encode(SenseReport(SenseCodec.ERROR, null, null, emptyList())))
-        cam.send(Protocol.ping()); cam.await("pong")
-        assertEquals(0, sensesUntilPong(watcher))
+    @Test fun senseIsRateLimitedPerSocket() {
+        val cam = raw()
+        cam.hello("cam")
+        cam.await("state")
+        repeat(Tilt.MAX_PER_SECOND) { cam.send(Tilt.encode(Vec3(0.0, 9.8, 0.0))) }
+        repeat(12) { cam.send(Tilt.encode(Vec3(0.0, 0.0, -9.8))) } // dropped
+        assertEquals(0.0, tiltOf(cam)!!.getDouble("deg"), 1e-9)
+    }
+
+    @Test fun removedSensingMessagesAndFieldsAreIgnored() {
+        val c = raw()
+        c.hello("old")
+        val rev = c.await("state").getLong("rev")
+        c.send("{\"type\":\"watchSense\",\"on\":true}")
+        c.send("{\"type\":\"calibrate\",\"step\":\"centre\",\"distanceMm\":1500}")
+        c.send("{\"type\":\"calibrate\",\"action\":\"finish\"}")
+        c.send("{\"type\":\"calibrate\",\"action\":\"reset\"}")
+        c.send("{\"type\":\"setEffects\",\"audience\":true}")
+        c.send(Tilt.encode(Vec3(0.0, 9.8, 0.0)))
+        // no reply, no error, no state change
+        c.send(Protocol.ping())
+        assertEquals("pong", c.readJson()!!.getString("type"))
+        c.send(Protocol.getState())
+        val st = c.await("state")
+        assertEquals(rev, st.getLong("rev"))
+        assertFalse(st.has("calibration"))
+        assertFalse(st.getJSONObject("effects").has("audience"))
     }
 
     @Test fun setCamerasWorksWithoutHelloIsValidatedBroadcastOnChangeAndPersisted() {
@@ -1193,28 +1270,158 @@ class HostServerIntegrationTest {
         assertFalse(server.snapshot().cameras)
     }
 
-    @Test fun offSenseIsForwarded() {
-        val watcher = raw()
-        watcher.send(SenseCodec.watchSense(true))
-        val cam = raw()
-        cam.hello("cam")
-        cam.await("state")
-        cam.send(SenseCodec.encode(CameraSwitch.offReport()))
-        val s = watcher.await("sense")
-        assertEquals("off", s.getString("status"))
-        assertTrue(s.isNull("hfov"))
-        assertEquals(0, s.getJSONArray("faces").length())
+    // ---------------------------------------------------------------- chimes (v5)
+
+    @Test fun setChimesWorksWithoutHelloIsValidatedClampedBroadcastAndPersisted() {
+        val c = raw() // never says hello
+        c.send(Protocol.getState())
+        val first = c.await("state").getJSONObject("chimes")
+        assertFalse(first.getBoolean("on"))
+        assertEquals(0.6, first.getDouble("volume"), 0.0)
+        // invalid values are ignored: no change, no broadcast
+        c.send("{\"type\":\"setChimes\",\"on\":\"true\",\"volume\":\"loud\"}")
+        c.send("{\"type\":\"setChimes\"}")
+        c.send(Protocol.ping())
+        assertEquals("pong", c.readJson()!!.getString("type"))
+        assertEquals(ChimeSettings(), server.snapshot().chimes)
+        c.send(Protocol.setChimes(on = true, volume = 2.5))
+        val st = c.await("state").getJSONObject("chimes")
+        assertTrue(st.getBoolean("on"))
+        assertEquals(1.0, st.getDouble("volume"), 0.0)
+        c.send(Protocol.setChimes(volume = 0.3))
+        assertEquals(0.3, c.await("state").getJSONObject("chimes").getDouble("volume"), 0.0)
+        // unchanged: no broadcast
+        c.send(Protocol.setChimes(on = true))
+        c.send(Protocol.ping())
+        assertEquals("pong", c.readJson()!!.getString("type"))
+        server.stop(); server = newServer(); server.start()
+        assertEquals(ChimeSettings(true, 0.3), server.snapshot().chimes)
     }
 
-    @Test fun senseIsRateLimitedPerSocket() {
-        val watcher = raw()
-        watcher.send(SenseCodec.watchSense(true))
-        val cam = raw()
-        cam.hello("cam")
-        cam.await("state")
-        val line = SenseCodec.encode(SenseReport(SenseCodec.NO_CAMERA, null, null, emptyList()))
-        repeat(20) { cam.send(line) }
-        cam.send(Protocol.ping()); cam.await("pong")
-        assertEquals(SenseCodec.MAX_PER_SECOND, sensesUntilPong(watcher))
+    @Test fun chimeNowReachesEverySocketAndIsRateLimitedPerSocket() {
+        val listener = raw() // never says hello, still gets the event
+        listener.send(Protocol.ping()); listener.await("pong")
+        val sender = raw()
+        // no players yet: no event
+        sender.send(Protocol.chimeNow())
+        sender.send(Protocol.ping())
+        while (true) {
+            val o = sender.readJson()!!
+            assertFalse(o.getString("type") == "chime")
+            if (o.getString("type") == "pong") break
+        }
+        val other = raw()
+        other.hello("phone")
+        other.await("state") { st -> st.getJSONArray("devices").length() == 1 }
+        val before = System.currentTimeMillis()
+        other.send(Protocol.chimeNow())
+        other.send(Protocol.chimeNow()) // within 10 s: ignored
+        other.send(Protocol.ping())
+        val chimes = ArrayList<JSONObject>()
+        while (true) {
+            val o = other.readJson()!!
+            if (o.getString("type") == "chime") chimes.add(o)
+            if (o.getString("type") == "pong") break
+        }
+        assertEquals(1, chimes.size)
+        val e = Chimes.decodeEvent(chimes[0])!!
+        assertEquals(listOf("phone"), e.players)
+        assertTrue(e.at - 1500 in before..System.currentTimeMillis())
+        assertEquals(0.6, e.volume, 0.0)
+        val hour = Chimes.hour12(Chimes.localHour(e.at - 1500, java.util.TimeZone.getDefault().getOffset(e.at) / 60_000))
+        assertEquals(Chimes.hourNotes(hour), e.notes)
+        assertEquals(64 + hour * 4, e.notes.size)
+        assertEquals(hour * 4, e.notes.count { it.hour })
+        // the wire form carries the v5 note fields
+        val n0 = chimes[0].getJSONArray("notes").getJSONObject(0)
+        assertEquals(setOf("voice", "hz", "t", "hour"), n0.keys().asSequence().toSet())
+        // the listener got it too; the first sender's earlier (no-player) request did not use up its allowance
+        assertEquals(e, Chimes.decodeEvent(listener.await("chime"))!!)
+        sender.send(Protocol.chimeNow())
+        sender.await("chime")
+    }
+
+    @Test fun frameClientDeliversChimeEvents() {
+        val got = LinkedBlockingQueue<ChimeEvent>()
+        val client = FrameClient(object : HostLocator {
+            override fun candidates() = listOf(HostAddress(loopback, server.controlPort))
+        }, object : FrameClient.Listener {
+            override fun onConnected(host: HostAddress) {}
+            override fun onDisconnected() {}
+            override fun onState(state: WallState) {}
+            override fun onError(message: String) {}
+            override fun onChime(event: ChimeEvent) { got.put(event) }
+        }, pingIntervalMs = 100, backoffScale = 0.05)
+        client.setHello(Protocol.hello(Hello("droid", "droid", "android", 240, 432, 30.0, 54.0)))
+        client.start()
+        closeables.add(AutoCloseable { client.stop() })
+        waitFor("online") { server.snapshot().device("droid")?.online == true }
+        client.send(Protocol.chimeNow())
+        val e = got.poll(5, TimeUnit.SECONDS)!!
+        assertEquals(listOf("droid"), e.players)
+        assertEquals(Chimes.notesOf(e, "droid"), e.notes) // the only player plays all four voices
+        assertEquals(setOf(0, 1, 2, 3), e.notes.map { it.voice }.toSet())
+    }
+
+    @Test fun hostChimesAutomaticallyAtTheQuarterBoundary() {
+        val tz = 60
+        // local 12:15 on some day; the fake clock starts 3 s before the event is due
+        val boundary = 20_000L * 24 * 3_600_000 + (11 * 60 + 15) * 60_000L
+        val start = System.currentTimeMillis()
+        val base = boundary - Chimes.LEAD_MS - 3_000
+        server.stop()
+        server = HostServer(
+            tmp.newFolder("host2"), processor, 0, 0, 15_000,
+            wallClock = { base + (System.currentTimeMillis() - start) }, tzOffsetMin = { tz }
+        )
+        server.start()
+        val c = raw()
+        c.hello("phone")
+        c.send(Protocol.setChimes(on = true, volume = 0.5))
+        c.await("state") { it.getJSONObject("chimes").getBoolean("on") }
+        val o = c.await("chime")
+        val received = base + (System.currentTimeMillis() - start)
+        val e = Chimes.decodeEvent(o)!!
+        assertEquals(boundary, e.at)
+        assertEquals(Chimes.notes(1), e.notes)
+        assertEquals(16, e.notes.size)
+        assertEquals(listOf(415.30, 329.63, 246.94, 329.63), e.notes.take(4).map { it.hz })
+        assertEquals(0.5, e.volume, 0.0)
+        assertEquals(listOf("phone"), e.players)
+        // broadcast about 1500 ms ahead of `at`
+        assertTrue("sent ${boundary - received} ms ahead", boundary - received in 1_000..1_600)
+    }
+
+    @Test fun mutedDeviceIsLeftOutOfChimePlayers() {
+        val a = raw()
+        a.hello("a")
+        val b = raw()
+        b.hello("b")
+        a.await("state") { st -> st.getJSONArray("devices").length() == 2 }
+        // non-boolean is ignored
+        a.send("{\"type\":\"setDevice\",\"id\":\"b\",\"chimes\":\"false\"}")
+        a.send("{\"type\":\"setDevice\",\"id\":\"b\",\"chimes\":0}")
+        a.send(Protocol.ping())
+        a.await("pong")
+        assertTrue(server.snapshot().device("b")!!.chimes)
+        a.send(Protocol.setDevice("b", chimes = false))
+        a.await("state") { s ->
+            val arr = s.getJSONArray("devices")
+            (0 until arr.length()).map { arr.getJSONObject(it) }.any { it.getString("id") == "b" && !it.getBoolean("chimes") }
+        }
+        assertTrue(server.snapshot().device("a")!!.chimes)
+        assertFalse(server.snapshot().device("b")!!.chimes)
+        a.send(Protocol.chimeNow())
+        val e = Chimes.decodeEvent(b.await("chime"))!!
+        assertEquals(listOf("a"), e.players)
+        assertEquals(e.notes, Chimes.notesOf(e, "a")) // the one remaining player covers every voice
+        assertTrue(Chimes.notesOf(e, "b").isEmpty())
+
+        // persisted with the device
+        server.stop()
+        server = newServer()
+        server.start()
+        assertFalse(server.snapshot().device("b")!!.chimes)
+        assertTrue(server.snapshot().device("a")!!.chimes)
     }
 }

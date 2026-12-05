@@ -1,5 +1,6 @@
 package dd.p4u1.photowall.core
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -205,6 +206,19 @@ class HostStateTest {
         assertFalse(HostState.restore("{\"version\":1,\"rev\":3,\"cameras\":\"yes\"}").cameras())
     }
 
+    @Test fun removedSensingFieldsInAPersistedStateAreTolerated() {
+        val old = "{\"version\":1,\"rev\":7,\"cameras\":true," +
+            "\"effects\":{\"drift\":false,\"audience\":true,\"window\":true}," +
+            "\"calibration\":{\"faceScale\":1.2,\"cameras\":{\"a\":{\"a\":1.1,\"b\":0.1,\"dy\":2}},\"at\":5}}"
+        val s = HostState.restore(old)
+        assertEquals(7L, s.rev())
+        assertTrue(s.cameras())
+        assertEquals(Effects(drift = false, window = true), s.snapshot(9).effects)
+        val again = JSONObject(s.toPersistJson())
+        assertFalse(again.has("calibration"))
+        assertFalse(again.getJSONObject("effects").has("audience"))
+    }
+
     @Test fun restoreToleratesGarbage() {
         assertEquals(0, HostState.restore(null).deviceCount())
         assertEquals(0, HostState.restore("").deviceCount())
@@ -370,5 +384,44 @@ class HostStateTest {
         // garbage in the file is treated as 0 too
         arr.getJSONObject(0).put("rotation", 45)
         assertEquals(0, HostState.restore(o.toString()).snapshot(1).devices[0].rotation)
+    }
+
+    @Test fun chimesDefaultTrueAndSetDeviceTogglesIt() {
+        val s = HostState()
+        assertTrue(s.hello(hello("a")).chimes)
+        val rev = s.rev()
+        assertTrue(s.setDevice("a", null, null, null, null, false))
+        assertFalse(s.device("a")!!.chimes)
+        assertEquals(rev + 1, s.rev())
+        assertFalse(s.setDevice("a", null, null, null, null, false)) // unchanged
+        assertFalse(s.setDevice("a", null, null, null, null, null))
+        assertFalse(s.setDevice("nope", null, null, null, null, true))
+        // other fields leave it alone; hello keeps it
+        assertTrue(s.setDevice("a", 1.5, null, null))
+        assertFalse(s.device("a")!!.chimes)
+        assertFalse(s.hello(hello("a")).chimes)
+        assertTrue(s.setDevice("a", null, null, null, null, true))
+        assertTrue(s.device("a")!!.chimes)
+    }
+
+    @Test fun chimesPersistsAndOldStateWithoutTheFieldLoadsAsTrue() {
+        val s = HostState()
+        s.hello(hello("a"))
+        s.hello(hello("b"))
+        s.setDevice("a", null, null, null, null, false)
+        val json = s.toPersistJson()
+        val r = HostState.restore(json)
+        assertFalse(r.device("a")!!.chimes)
+        assertTrue(r.device("b")!!.chimes)
+
+        val o = org.json.JSONObject(json)
+        val arr = o.getJSONArray("devices")
+        for (i in 0 until arr.length()) arr.getJSONObject(i).remove("chimes")
+        val old = HostState.restore(o.toString())
+        assertEquals(2, old.deviceCount())
+        assertTrue(old.device("a")!!.chimes)
+        assertEquals(s.device("a")!!.copy(online = false, chimes = true), old.device("a")!!)
+        arr.getJSONObject(0).put("chimes", "no")
+        assertTrue(HostState.restore(o.toString()).snapshot(1).devices[0].chimes)
     }
 }

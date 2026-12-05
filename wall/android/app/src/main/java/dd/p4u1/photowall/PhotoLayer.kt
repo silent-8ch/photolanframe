@@ -2,6 +2,7 @@ package dd.p4u1.photowall
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -9,11 +10,14 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.Shader
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import dd.p4u1.photowall.core.BallPhysics
+import dd.p4u1.photowall.core.ClockFace
 import dd.p4u1.photowall.core.Device
 import dd.p4u1.photowall.core.Effects
 import dd.p4u1.photowall.core.FireflyField
@@ -41,7 +45,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Photo mode: draws picture / idle animation with transition → ball → overlay → ripples
+ * Photo mode: draws picture / idle animation with transition → ball → clock → overlay → ripples
  * (PROTOCOL.md "Effects"), and turns touches into the photo-mode gestures. Everything is positioned
  * in world millimetres. All paints, shaders, matrices and scratch arrays are created once; a frame
  * allocates nothing.
@@ -101,6 +105,12 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
     private val wipePaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() or BallPhysics.COLOR }
     private val ballHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFF3C4.toInt() }
+    private val clockPlatePaint = Paint().apply {
+        color = 0xFF000000.toInt()
+        alpha = (ClockFace.PLATE_ALPHA * 255).roundToInt()
+    }
+    private val clockPaint = Paint()
+    private val clockRects = DoubleArray(ClockFace.MAX_RECTS * 4)
     private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
         alpha = (Overlays.SNOW_ALPHA * 255).roundToInt()
@@ -240,6 +250,29 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
             localBall = false
         }
 
+        // ---- clock (PROTOCOL.md, "Clock (v6)"): drawn wherever its segment puts it, never clipped or bounced here
+        val clock = s?.clock
+        if (clock != null && inWall) {
+            val size = ClockFace.SIZE
+            val cx = ClockFace.centreX(clock, w)
+            val cy = ClockFace.centreY(clock, w)
+            val left = px(cx - size.pw / 2)
+            val top = py(cy - size.ph / 2)
+            val right = px(cx + size.pw / 2)
+            val bottom = py(cy + size.ph / 2)
+            if (right > 0f && bottom > 0f && left < view.width && top < view.height) {
+                canvas.drawRect(left, top, right, bottom, clockPlatePaint)
+                clockPaint.color = ClockFace.color(clock.n)
+                val n = ClockFace.rects(ClockFace.hhmm(w, s?.tzOffsetMin ?: 0), cx, cy, size, clockRects)
+                for (i in 0 until n) {
+                    val l = clockRects[i * 4]
+                    val t0 = clockRects[i * 4 + 1]
+                    canvas.drawRect(px(l), py(t0), px(l + clockRects[i * 4 + 2]), py(t0 + clockRects[i * 4 + 3]), clockPaint)
+                }
+            }
+            moving = true
+        }
+
         // ---- overlay
         when (fx.overlay) {
             Fx.SNOW -> { drawSnow(canvas, t); moving = true }
@@ -303,7 +336,9 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
         canvas.drawText(hudText, 0, hudText.length, size * 0.3f, size * 1.1f, hudPaint)
         // STREAM or LOCAL, stream fps, dropped frames, decoder name
         hudText.setLength(0)
-        if (streaming && stream != null) {
+        if (ctl.cameraShowing) {
+            hudText.append("CAMERA")
+        } else if (streaming && stream != null) {
             hudText.append("STREAM ")
             if (stream.level >= 0) hudText.append('Q').append(stream.level).append(' ')
             hudText.append(Math.round(stream.fps)).append("fps drop ").append(stream.dropped)
@@ -328,7 +363,7 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
         }
     }
 
-    /** While the stream is on screen only the HUD is drawn locally. */
+    /** While the stream or the camera preview is on screen only the HUD is drawn locally. */
     fun drawHudOnly(canvas: Canvas) {
         drawHud(canvas)
     }
@@ -383,8 +418,16 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
         canvas.translate(px(bounds.centerX), py(bounds.centerY))
         if (theta != 0.0) canvas.rotate(Math.toDegrees(theta).toFloat())
         canvas.drawBitmap(pic.bitmap, null, rect, bitmapPaint)
+        // black around the picture, blended the same way, so whatever is underneath fades out with it
+        if (Build.VERSION.SDK_INT >= 26) canvas.clipOutRect(rect) else {
+            @Suppress("DEPRECATION")
+            canvas.clipRect(rect, Region.Op.DIFFERENCE)
+        }
+        aroundPaint.alpha = alpha
+        canvas.drawPaint(aroundPaint)
         canvas.restore()
     }
+    private val aroundPaint = Paint().apply { color = Color.BLACK }
 
     /** New picture left of the edge, plus a soft band of width F drawn through a small alpha-masked layer. */
     private fun drawWipe(canvas: Canvas, pic: WallController.Picture, p: Double, drift: Boolean, t: Double) {
@@ -402,7 +445,10 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
         val bandR = (xe + f).coerceAtMost(w)
         if (f > 0f && bandR > bandL) {
             rect.set(bandL, 0f, bandR, h)
-            val layer = canvas.saveLayer(rect, null)
+            val layer = if (Build.VERSION.SDK_INT >= 21) canvas.saveLayer(rect, null) else {
+                @Suppress("DEPRECATION")
+                canvas.saveLayer(rect, null, Canvas.ALL_SAVE_FLAG) // Android 4.4
+            }
             canvas.clipRect(bandL, 0f, bandR, h)
             drawPicture(canvas, pic, 255, drift, t)
             matrix.setScale(f, 1f)

@@ -168,6 +168,15 @@ final class WallProtocolTests: XCTestCase {
         XCTAssertFalse(state("{\"type\":\"state\",\"effects\":{\"cameras\":true}}").cameras, "top-level only")
     }
 
+    func testRemovedFieldsFromAnOlderHostAreTolerated() {
+        let s = state("{\"type\":\"state\",\"rev\":7,\"cameras\":true,\"calibration\":{\"devices\":{\"a\":{\"yaw\":1}}},"
+            + "\"effects\":{\"audience\":true,\"drift\":true}}")
+        var expected = state("{\"type\":\"state\",\"rev\":7,\"effects\":{\"drift\":true}}")
+        XCTAssertEqual(expected.rev, 7)
+        expected.cameras = true
+        XCTAssertEqual(s, expected)
+    }
+
     func testSetCameras() {
         let on = object(.setCameras(on: true))
         XCTAssertEqual(Set(on.keys), ["type", "on"])

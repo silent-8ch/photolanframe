@@ -29,6 +29,8 @@ struct WallEffects: Equatable {
     var transition = TransitionKind.fade
     var overlay = OverlayKind.none
     var ball = false
+    /// Clock (v6); switched only from the host's control page.
+    var clock = false
 }
 
 /// One ball segment: position and velocity (mm, mm/s) at host time `at` (ms).

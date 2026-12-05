@@ -237,6 +237,66 @@ final class OverlayLayerView: UIView {
 }
 
 /// Ripple rings. Only exists on screen while ripples are alive, so it can afford `draw(_:)`.
+/// The clock (v6): a translucent black plate and the seven-segment glyphs as one filled path,
+/// both in the stage's coordinates. Sits above the ball and below the overlay.
+final class ClockLayer: CALayer {
+    private let plate = CALayer()
+    private let glyphs = CAShapeLayer()
+
+    override init() {
+        super.init()
+        setUp()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private func setUp() {
+        actions = noActions
+        isHidden = true
+        plate.actions = noActions
+        plate.backgroundColor = UIColor(white: 0, alpha: CGFloat(ClockMath.plateAlpha)).cgColor
+        addSublayer(plate)
+        var shapeActions = noActions
+        shapeActions["path"] = NSNull()
+        shapeActions["fillColor"] = NSNull()
+        glyphs.actions = shapeActions
+        glyphs.strokeColor = nil
+        addSublayer(glyphs)
+    }
+
+    /// Draws `face` (world mm) through `map`; nil or an undrawable plate hides the clock.
+    func show(_ face: ClockMath.Face?, map: WorldMapper) {
+        guard let face = face else {
+            isHidden = true
+            return
+        }
+        let frame = ClockLayer.rect(face.plate, map: map)
+        guard frame.isDrawable else {
+            isHidden = true
+            return
+        }
+        plate.frame = frame
+        let path = CGMutablePath()
+        for r in face.glyphs {
+            let g = ClockLayer.rect(r, map: map)
+            if g.isDrawable { path.addRect(g) }
+        }
+        glyphs.path = path
+        glyphs.fillColor = UIColor(rgb: face.colour).cgColor
+        isHidden = false
+    }
+
+    private static func rect(_ r: MMRect, map: WorldMapper) -> CGRect {
+        return CGRect(x: map.x(r.x), y: map.y(r.y), width: map.length(r.w), height: map.length(r.h))
+    }
+}
+
 final class RippleView: UIView {
     struct Ring {
         var centre: CGPoint

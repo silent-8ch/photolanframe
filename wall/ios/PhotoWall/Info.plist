@@ -34,7 +34,7 @@
 		<string>_photowall._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Photo Wall uses the front camera to notice where people are in the room. Only numbers are sent to the wall host, never pictures.</string>
+	<string>During the wall's camera turn, Photo Wall shows the front camera on this screen as a live mirror. The video is never stored or sent anywhere.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Photo Wall finds and connects to the wall host on your local network.</string>
 	<key>UILaunchStoryboardName</key>

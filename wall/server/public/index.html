@@ -206,41 +206,6 @@
     background: var(--text); color: var(--bg); font-size: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
     overflow-wrap: anywhere; white-space: pre-line;
   }
-  details.panel #senseBody { display: flex; flex-direction: column; gap: 12px; }
-  .scene3d {
-    position: relative; height: min(62vh, 520px); min-height: 280px; background: #07090c; border-radius: 10px;
-    overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
-  }
-  .scene3d:active { cursor: grabbing; }
-  .scene3d canvas { display: block; width: 100%; height: 100%; }
-  .scene3d .hud {
-    position: absolute; left: 14px; top: 12px; display: flex; gap: 22px; pointer-events: none;
-    color: #d8ecff; text-shadow: 0 0 10px rgba(79, 209, 255, 0.45); font-variant-numeric: tabular-nums;
-  }
-  .scene3d .hud div { display: flex; flex-direction: column; }
-  .scene3d .hud b { font-size: 22px; font-weight: 300; letter-spacing: 0.02em; line-height: 1.1; }
-  .scene3d .hud small { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #7f93a8; }
-  .scene3d .msg { position: absolute; inset: auto 14px 12px; color: #7f93a8; font-size: 12px; pointer-events: none; }
-  .cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-  .cam { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .cam canvas { display: block; width: 100%; height: auto; border-radius: 6px; background: #05070a; }
-  .cam .cap { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
-  .cam .cap span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cam .st { color: var(--muted); white-space: nowrap; }
-  .cam .st.ok { color: var(--ok); }
-  .cam .st.bad { color: var(--bad); }
-  .cam .st.warn { color: var(--accent); }
-  .calib { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .calib ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  .calib li {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center;
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-  }
-  .calib li b { display: block; font-weight: 600; }
-  .calib li .note { grid-column: 1 / -1; min-height: 1.45em; font-variant-numeric: tabular-nums; }
-  .calib li .note.ok, .calib .note.ok { color: var(--ok); }
-  .calib li.busy { border-color: var(--accent); }
-  .calib .count { color: var(--accent); font-weight: 600; }
   [hidden] { display: none !important; }
   @media (max-width: 640px) {
     .now { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 12px; }
@@ -282,7 +247,9 @@
           seconds
         </label>
         <label class="switch"><input id="shuffle" type="checkbox"><i></i>Shuffle</label>
+        <label class="switch"><input id="camerasOn" type="checkbox"><i></i>Cameras</label>
       </div>
+      <div class="note">Adds a turn to the slideshow where every phone shows its own front camera.</div>
     </div>
   </section>
 
@@ -342,8 +309,8 @@
         <div class="row">
           <label class="switch"><input id="fxDrift" type="checkbox" data-fx="drift"><i></i>Drift</label>
           <label class="switch"><input id="fxBall" type="checkbox" data-fx="ball"><i></i>Ball</label>
-          <label class="switch" title="Faces on the wall whose eyes follow you (desktop host, needs the cameras)"><input id="fxAudience" type="checkbox" data-fx="audience"><i></i>Audience</label>
-          <label class="switch" title="A 3D room seen through the wall as a window, following where you stand (desktop host, needs the cameras)"><input id="fxWindow" type="checkbox" data-fx="window"><i></i>3D window</label>
+          <label class="switch" title="A small digital clock that bounces around the wall"><input id="fxClock" type="checkbox" data-fx="clock"><i></i>Clock</label>
+          <label class="switch" title="A 3D room seen through the wall as a window (desktop host)"><input id="fxWindow" type="checkbox" data-fx="window"><i></i>3D window</label>
         </div>
         <div class="row" style="margin-top:12px">
           <label class="field">Transition
@@ -372,62 +339,22 @@
     <summary><h2 style="display:inline">Devices</h2> <span class="note" id="devicesCount"></span></summary>
     <div style="overflow-x:auto">
       <table class="devices">
-        <thead><tr><th>Device</th><th>Battery</th><th>Temp</th><th>Thermal</th><th>Mode</th><th>Stream</th><th>Local fps</th><th>Uptime</th><th>Stats age</th></tr></thead>
+        <thead><tr><th>Device</th><th>Battery</th><th>Temp</th><th>Thermal</th><th>Mode</th><th>Stream</th><th>Local fps</th><th>Uptime</th><th>Stats age</th><th>Chime</th></tr></thead>
         <tbody id="devicesBody"></tbody>
       </table>
     </div>
   </details>
 
-  <details class="panel" id="sensePanel" style="margin-top:12px">
-    <summary><h2 style="display:inline">Camera view</h2> <span class="note" id="senseState"></span></summary>
-    <div id="senseBody">
-      <div class="row">
-        <label class="switch" title="Turn the front cameras of every frame on or off"><input id="camerasOn" type="checkbox"><i></i>Cameras</label>
-      </div>
-      <div class="scene3d" id="senseScene" aria-label="3D view of the wall and the person in front of it">
-        <div class="hud" aria-live="off">
-          <div><b id="senseDist">–</b><small>from wall</small></div>
-          <div><b id="senseAngle">–</b><small>angle</small></div>
-          <div><b id="senseCount">–</b><small>cameras</small></div>
-          <div title="How far the wall leans back, from the frames' gravity sensors"><b id="senseTilt">–</b><small>tilt</small></div>
-        </div>
-        <div class="msg" id="senseMsg">Drag to orbit · scroll to zoom · double-click to reset</div>
-      </div>
-      <div class="cams" id="senseCams"></div>
-      <div class="calib" id="calib">
-        <h2>Calibrate cameras</h2>
-        <div class="note">Stand at a measured distance from the wall: measure straight out from the wall's surface to your face, square to the wall, not at an angle. Capture each position in turn, then press Finish. Only one person should be in view.</div>
-        <div class="row">
-          <label class="field">Distance from the wall
-            <input id="calDist" type="number" inputmode="decimal" min="0.5" max="6" step="0.05" value="1.5">
-            <select id="calUnit" aria-label="Unit"><option value="m" selected>m</option><option value="mm">mm</option></select>
-          </label>
-          <span class="note" id="calDistNote"></span>
-        </div>
-        <ol>
-          <li data-step="centre">
-            <div><b>1. Centre</b><span class="note">Stand centred, face level with the middle of the wall.</span></div>
-            <button type="button" class="small">Capture</button>
-            <span class="note" aria-live="polite"></span>
-          </li>
-          <li data-step="left">
-            <div><b>2. Left edge</b><span class="note">Line your face up with the wall's left edge (as you face it), at the same distance.</span></div>
-            <button type="button" class="small">Capture</button>
-            <span class="note" aria-live="polite"></span>
-          </li>
-          <li data-step="right">
-            <div><b>3. Right edge</b><span class="note">Line your face up with the wall's right edge (as you face it), at the same distance.</span></div>
-            <button type="button" class="small">Capture</button>
-            <span class="note" aria-live="polite"></span>
-          </li>
-        </ol>
-        <div class="row">
-          <button id="calFinish" type="button" class="primary">Finish</button>
-          <button id="calReset" type="button">Reset</button>
-          <span class="note" id="calResult" aria-live="polite"></span>
-        </div>
-        <div id="calCurrent"></div>
-      </div>
+  <details class="panel" id="chimesPanel" style="margin-top:12px">
+    <summary><h2 style="display:inline">Chimes</h2> <span class="note" id="chimesState"></span></summary>
+    <div class="note">Westminster quarters every 15 minutes, day and night; each phone plays its own bells.</div>
+    <div class="row" style="margin-top:10px">
+      <label class="switch" title="Play the Westminster quarters across the frames"><input id="chimesOn" type="checkbox" disabled><i></i>Chimes</label>
+      <label class="field">Volume
+        <input id="chimesVolume" type="range" min="0" max="100" step="1" value="60" disabled>
+        <span id="chimesVolumeVal">–</span>
+      </label>
+      <button id="chimeNow" type="button" class="small" disabled>Chime now</button>
     </div>
   </details>
 
@@ -588,10 +515,11 @@
         preview.appendChild(d);
       }
     }
-    $('curName').textContent = cur ? cur.title : 'Nothing to show';
+    // During a camera turn every phone shows its own front camera instead.
+    $('curName').textContent = st.cameraTurn ? 'Cameras' : cur ? cur.title : 'Nothing to show';
 
     const parts = [];
-    if (cur) {
+    if (cur && !st.cameraTurn) {
       if (!st.host.connected) parts.push('Waiting for the wall');
       else if (st.showing) parts.push('On the wall');
       else if (st.pending) parts.push('Sending to the wall…');
@@ -611,6 +539,7 @@
     interval.max = st.limits.maxInterval;
     if (document.activeElement !== interval) interval.value = st.settings.interval;
     $('shuffle').checked = st.settings.shuffle;
+    if (document.activeElement !== $('camerasOn')) $('camerasOn').checked = st.cameras === true;
 
     const alert = $('alert');
     if (st.lastError) {
@@ -806,12 +735,23 @@
     $('resetView').disabled = !fx;
   }
 
-  // The frames' cameras (state.cameras); unknown (null) while not connected.
-  function renderCameras() {
-    const on = $('camerasOn');
-    const known = st.host.connected && typeof st.cameras === 'boolean';
-    on.disabled = !known;
-    if (known && document.activeElement !== on) on.checked = st.cameras;
+  // The chimes (state.chimes); unknown (null) while not connected.
+  let chimesVolumeBusy = false; // the user is dragging the chime volume
+  function renderChimes() {
+    const c = st.host.connected && st.chimes && typeof st.chimes === 'object' ? st.chimes : null;
+    const on = $('chimesOn');
+    const vol = $('chimesVolume');
+    on.disabled = vol.disabled = $('chimeNow').disabled = !c;
+    $('chimesState').textContent = c ? (c.on ? 'on' : 'off') : '';
+    if (!c) {
+      $('chimesVolumeVal').textContent = '–';
+      return;
+    }
+    if (document.activeElement !== on) on.checked = c.on;
+    if (!chimesVolumeBusy) {
+      vol.value = Math.round(c.volume * 100);
+      $('chimesVolumeVal').textContent = Math.round(c.volume * 100) + '%';
+    }
   }
 
   function render() {
@@ -823,7 +763,7 @@
     renderWall();
     renderShare();
     renderDevices();
-    renderCameras();
+    renderChimes();
   }
 
   $('grid').addEventListener('click', (ev) => {
@@ -896,6 +836,24 @@
   $('camerasOn').addEventListener('change', (ev) => {
     ev.target.blur();
     call('POST', '/api/cameras', { on: ev.target.checked });
+  });
+  $('chimesOn').addEventListener('change', (ev) => {
+    ev.target.blur();
+    call('POST', '/api/chimes', { on: ev.target.checked });
+  });
+  // Chime volume: shown while dragging, sent once on release.
+  $('chimesVolume').addEventListener('input', (ev) => {
+    chimesVolumeBusy = true;
+    $('chimesVolumeVal').textContent = ev.target.value + '%';
+  });
+  $('chimesVolume').addEventListener('change', (ev) => {
+    chimesVolumeBusy = true;
+    call('POST', '/api/chimes', { volume: Number(ev.target.value) / 100 }).then(() => {
+      setTimeout(() => { chimesVolumeBusy = false; }, 800);
+    });
+  });
+  $('chimeNow').addEventListener('click', () => {
+    call('POST', '/api/chime', {});
   });
   $('fx').addEventListener('change', (ev) => {
     const el = ev.target;
@@ -1021,6 +979,25 @@
       cell(s.fps === null || s.fps === undefined ? '–' : String(Math.round(s.fps)));
       cell(span(s.uptimeS));
       cell(s.at && st.hostNow ? span(Math.max(0, (st.hostNow - s.at) / 1000)) + ' ago' : '–');
+      const chimeCell = document.createElement('td');
+      if (d.platform === 'android' || d.platform === 'ios') {
+        // Mutes this phone's bells only (PROTOCOL.md, "Muting one device").
+        const label = document.createElement('label');
+        label.className = 'switch';
+        label.title = 'Play the chimes on this frame';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'deviceChime';
+        box.checked = d.chimes !== false;
+        box.addEventListener('change', () => {
+          box.blur();
+          call('POST', '/api/device-chimes', { id: d.id, on: box.checked }).then((r) => { if (!r) box.checked = !box.checked; });
+        });
+        label.appendChild(box);
+        label.appendChild(document.createElement('i'));
+        chimeCell.appendChild(label);
+      }
+      row.appendChild(chimeCell);
       body.appendChild(row);
     }
   }
@@ -1210,516 +1187,6 @@
   setInterval(renderTimeline, 250);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 })();
-</script>
-<!-- Camera view: live sensing from every frame, drawn in 3D (three.js 0.187.0, vendored). -->
-<script src="/sense.js"></script>
-<script type="importmap">{ "imports": { "three": "/vendor/three.module.js" } }</script>
-<script type="module">
-  'use strict';
-  const S = window.PhotoWallSense;
-  const $ = (id) => document.getElementById(id);
-  const panel = $('sensePanel');
-  const DEG = Math.PI / 180;
-  const FEET = 1.63; // head centre to floor of the figure, m
-
-  // ---- live data from /api/sense
-  const data = { devices: [], reports: new Map(), layout: true, dirty: true };
-  let source = null;
-  let retryTimer = null;
-  const wanted = () => panel.open && !document.hidden;
-
-  function note(text) {
-    $('senseMsg').textContent = text || 'Drag to orbit · scroll to zoom · double-click to reset';
-  }
-
-  function connect() {
-    if (source || retryTimer) return;
-    const es = new EventSource('/api/sense');
-    source = es;
-    const parse = (ev) => { try { return JSON.parse(ev.data); } catch (e) { return null; } };
-    // When it arrived, on our clock: the server says how old it was when sent.
-    const local = (now, seen) => Date.now() - Math.max(0, now - seen);
-    es.addEventListener('snapshot', (ev) => {
-      const m = parse(ev);
-      if (!m) return;
-      data.devices = Array.isArray(m.devices) ? m.devices : [];
-      data.reports = new Map();
-      for (const [id, r] of Object.entries(m.reports || {})) data.reports.set(id, { sense: r.sense, receivedAt: local(m.now, r.seen) });
-      data.layout = data.dirty = true;
-      note('');
-    });
-    es.addEventListener('sense', (ev) => {
-      const m = parse(ev);
-      if (!m || !m.report || !m.report.sense) return;
-      data.reports.set(m.report.sense.id, { sense: m.report.sense, receivedAt: local(m.now, m.report.seen) });
-      data.dirty = true;
-    });
-    es.addEventListener('devices', (ev) => {
-      const m = parse(ev);
-      if (!m) return;
-      data.devices = Array.isArray(m.devices) ? m.devices : [];
-      const ids = new Set(data.devices.map((d) => d.id));
-      for (const id of [...data.reports.keys()]) if (!ids.has(id)) data.reports.delete(id);
-      data.layout = data.dirty = true;
-    });
-    es.onerror = () => {
-      // Refused (too many live views) or the feed went away for good: try again later.
-      if (es.readyState !== EventSource.CLOSED) return;
-      es.close();
-      if (source === es) source = null;
-      note('Live view not available right now; retrying…');
-      retryTimer = setTimeout(() => { retryTimer = null; if (wanted()) connect(); }, 5000);
-    };
-  }
-
-  function disconnect() {
-    if (source) source.close();
-    source = null;
-    clearTimeout(retryTimer);
-    retryTimer = null;
-  }
-
-  // ---- camera tiles: each frame's view, boxes only
-  const tiles = new Map(); // id -> { el, canvas, name, st }
-  function layoutTiles() {
-    const box = $('senseCams');
-    const list = data.devices.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
-    for (const [id, t] of tiles) if (!list.some((d) => d.id === id)) { t.el.remove(); tiles.delete(id); }
-    for (const d of list) {
-      let t = tiles.get(d.id);
-      if (!t) {
-        const el = document.createElement('div');
-        el.className = 'cam';
-        const canvas = document.createElement('canvas');
-        const cap = document.createElement('div');
-        cap.className = 'cap';
-        const name = document.createElement('span');
-        const st = document.createElement('span');
-        st.className = 'st';
-        cap.append(name, st);
-        el.append(canvas, cap);
-        t = { el, canvas, name, st, sig: '' };
-        tiles.set(d.id, t);
-      }
-      t.name.textContent = (d.order ? d.order + '. ' : '') + (d.name || d.id);
-      t.name.title = t.name.textContent;
-      box.appendChild(t.el); // in order
-    }
-  }
-
-  const OFF_STALE_MS = 12000;
-
-  function statusOf(r, now) {
-    if (!r) return { key: 'none', text: 'no report', cls: '' };
-    // A frame with its camera off reports only every 5 s.
-    if (r.sense && r.sense.status === 'off' && !S.isStale(r.sense, r.receivedAt, now, OFF_STALE_MS)) return { key: 'off', text: 'off', cls: '' };
-    if (S.isStale(r.sense, r.receivedAt, now)) return { key: 'stale', text: 'stale', cls: 'warn' };
-    const s = r.sense;
-    if (s.status === 'ok') return { key: 'ok', text: 'ok · ' + (s.faces.length === 1 ? '1 face' : s.faces.length + ' faces'), cls: 'ok' };
-    if (s.status === 'noPermission') return { key: 'noPermission', text: 'no permission', cls: 'bad' };
-    if (s.status === 'noCamera') return { key: 'noCamera', text: 'no camera', cls: 'warn' };
-    return { key: 'error', text: 'error', cls: 'bad' };
-  }
-
-  function drawTiles(now) {
-    for (const d of data.devices) {
-      const t = tiles.get(d.id);
-      if (!t) continue;
-      const r = data.reports.get(d.id);
-      const st = statusOf(r, now);
-      const s = r && r.sense;
-      const sig = st.key + '|' + (s ? JSON.stringify([s.hfov, s.vfov, s.faces]) : '');
-      if (sig === t.sig) continue;
-      t.sig = sig;
-      t.st.textContent = st.text;
-      t.st.className = 'st ' + st.cls;
-      t.el.title = s && s.hfov ? 'Field of view ' + Math.round(s.hfov) + '° × ' + Math.round(s.vfov) + '°' : '';
-      let aspect = s && s.hfov && s.vfov ? Math.tan((s.hfov / 2) * DEG) / Math.tan((s.vfov / 2) * DEG) : 3 / 4;
-      aspect = Math.min(2.5, Math.max(0.4, aspect));
-      const W = 240;
-      const H = Math.round(W / aspect);
-      if (t.canvas.width !== W || t.canvas.height !== H) { t.canvas.width = W; t.canvas.height = H; }
-      const g = t.canvas.getContext('2d');
-      g.fillStyle = '#05070a';
-      g.fillRect(0, 0, W, H);
-      g.strokeStyle = 'rgba(120, 160, 200, 0.12)';
-      g.lineWidth = 1;
-      g.beginPath();
-      for (let i = 1; i < 4; i++) {
-        g.moveTo((W * i) / 4, 0); g.lineTo((W * i) / 4, H);
-        g.moveTo(0, (H * i) / 4); g.lineTo(W, (H * i) / 4);
-      }
-      g.stroke();
-      if (!s || s.status !== 'ok') {
-        g.fillStyle = 'rgba(160, 180, 200, 0.5)';
-        g.font = '13px -apple-system, sans-serif';
-        g.textAlign = 'center';
-        g.fillText(st.text, W / 2, H / 2 + 4);
-        continue;
-      }
-      const big = S.largestFace(s);
-      const dim = st.key === 'stale' ? 0.35 : 1;
-      for (const f of s.faces) {
-        const main = f === big;
-        g.strokeStyle = main ? 'rgba(79, 209, 255, ' + dim + ')' : 'rgba(79, 209, 255, ' + 0.45 * dim + ')';
-        g.lineWidth = main ? 2.5 : 1.5;
-        g.shadowColor = 'rgba(79, 209, 255, 0.8)';
-        g.shadowBlur = main ? 8 : 0;
-        g.strokeRect(f.x * W, f.y * H, f.w * W, f.h * H);
-      }
-      g.shadowBlur = 0;
-    }
-  }
-
-  // ---- the 3D scene
-  let THREE = null;
-  let view = null;
-  let loading = null;
-
-  function ensureView() {
-    if (view || loading) return;
-    loading = import('three').then((mod) => {
-      THREE = mod;
-      try {
-        view = buildView();
-      } catch (e) {
-        note('The 3D view needs WebGL, which this browser does not offer.');
-      }
-      loop();
-    }, () => note('Could not load the 3D view.'));
-  }
-
-  function buildView() {
-    const host = $('senseScene');
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    renderer.setClearColor(0x07090c, 1);
-    host.prepend(renderer.domElement);
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog(0x07090c, 7, 18);
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 60);
-    scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x0a0d12, 1.3));
-    const key = new THREE.DirectionalLight(0xffffff, 2.0);
-    key.position.set(2, 5, 6);
-    scene.add(key);
-    const rim = new THREE.DirectionalLight(0x5cc8ff, 1.4);
-    rim.position.set(-3, 2, -3);
-    scene.add(rim);
-
-    const grid = new THREE.GridHelper(14, 56, 0x2b4c69, 0x141e28);
-    grid.material.transparent = true;
-    grid.material.opacity = 0.6;
-    grid.material.depthWrite = false;
-    scene.add(grid);
-
-    const wall = new THREE.Group();
-    scene.add(wall);
-    const rays = new THREE.Group();
-    scene.add(rays);
-    const person = buildPerson();
-    scene.add(person.group, person.halo);
-
-    const v = {
-      renderer, scene, camera, grid, wall, rays, person,
-      bounds: null, markers: new Map(), rayPool: [],
-      orbit: { az: 0.65, el: 0.42, r: 4.6, target: new THREE.Vector3(0, -0.3, 1.0) },
-      smooth: null, opacity: 0, floorY: null, last: performance.now(), lastTiles: 0,
-    };
-    attachOrbit(v, host);
-    new ResizeObserver(() => resize(v, host)).observe(host);
-    resize(v, host);
-    return v;
-  }
-
-  function resize(v, host) {
-    const w = Math.max(1, host.clientWidth);
-    const h = Math.max(1, host.clientHeight);
-    v.renderer.setSize(w, h, false);
-    v.camera.aspect = w / h;
-    v.camera.updateProjectionMatrix();
-  }
-
-  function buildPerson() {
-    const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: 0xd9dee5, roughness: 0.42, metalness: 0.15, transparent: true, opacity: 0 });
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 40, 28), mat);
-    const body = new THREE.Group();
-    group.add(head, body);
-    const part = (radius, length, x, y, tilt) => {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(radius, length, 8, 20), mat);
-      m.position.set(x, y, 0);
-      m.rotation.z = tilt || 0;
-      body.add(m);
-    };
-    part(0.045, 0.05, 0, -0.16);          // neck
-    part(0.16, 0.4, 0, -0.5);             // torso
-    part(0.048, 0.56, -0.235, -0.56, -0.07); // arms
-    part(0.048, 0.56, 0.235, -0.56, 0.07);
-    part(0.068, 0.7, -0.09, -1.22);       // legs
-    part(0.068, 0.7, 0.09, -1.22);
-    const halo = new THREE.Mesh(
-      new THREE.RingGeometry(0.3, 0.36, 72),
-      new THREE.MeshBasicMaterial({ color: 0x4fd1ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false }),
-    );
-    halo.rotation.x = -Math.PI / 2;
-    group.visible = halo.visible = false;
-    return { group, body, mat, halo };
-  }
-
-  function attachOrbit(v, el) {
-    const o = v.orbit;
-    const pointers = new Map();
-    let pinch = null;
-    el.addEventListener('pointerdown', (ev) => {
-      el.setPointerCapture(ev.pointerId);
-      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      pinch = null;
-    });
-    el.addEventListener('pointermove', (ev) => {
-      const p = pointers.get(ev.pointerId);
-      if (!p) return;
-      if (pointers.size === 1) {
-        o.az -= (ev.clientX - p.x) * 0.006;
-        o.el = Math.min(1.45, Math.max(0.03, o.el + (ev.clientY - p.y) * 0.005));
-      }
-      p.x = ev.clientX;
-      p.y = ev.clientY;
-      if (pointers.size === 2) {
-        const [a, b] = [...pointers.values()];
-        const dist = Math.hypot(a.x - b.x, a.y - b.y);
-        if (pinch) o.r = Math.min(14, Math.max(0.8, o.r * (pinch / Math.max(1, dist))));
-        pinch = dist;
-      }
-    });
-    const up = (ev) => { pointers.delete(ev.pointerId); pinch = null; };
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    el.addEventListener('wheel', (ev) => {
-      ev.preventDefault();
-      o.r = Math.min(14, Math.max(0.8, o.r * Math.exp(ev.deltaY * 0.0012)));
-    }, { passive: false });
-    el.addEventListener('dblclick', () => { o.az = 0.65; o.el = 0.42; o.r = 4.6; });
-  }
-
-  // World mm (x right, y down, z into the room) -> scene metres (y up), centred on the wall.
-  function toScene(v, p, out) {
-    const b = v.bounds || { cx: 0, cy: 0 };
-    return (out || new THREE.Vector3()).set((p.x - b.cx) / 1000, -(p.y - b.cy) / 1000, (p.z || 0) / 1000);
-  }
-
-  function disposeGroup(g) {
-    for (const c of [...g.children]) {
-      g.remove(c);
-      c.traverse((n) => {
-        if (n.geometry) n.geometry.dispose();
-        if (n.material) {
-          if (n.material.map) n.material.map.dispose();
-          n.material.dispose();
-        }
-      });
-    }
-  }
-
-  function label(text) {
-    const c = document.createElement('canvas');
-    const g = c.getContext('2d');
-    const font = '500 40px -apple-system, BlinkMacSystemFont, sans-serif';
-    g.font = font;
-    c.width = Math.ceil(g.measureText(text).width) + 24;
-    c.height = 56;
-    g.font = font;
-    g.fillStyle = 'rgba(200, 225, 255, 0.85)';
-    g.textBaseline = 'middle';
-    g.fillText(text, 12, 29);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-    const h = 0.03;
-    s.scale.set((h * c.width) / c.height, h, 1);
-    return s;
-  }
-
-  function buildWall(v) {
-    disposeGroup(v.wall);
-    v.markers.clear();
-    v.bounds = S.wallBounds(data.devices);
-    for (const d of data.devices) {
-      const o = S.outerRect(d);
-      const r = S.screenRect(d);
-      const centre = (rect, z) => toScene(v, { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, z });
-      const bodyGeo = new THREE.PlaneGeometry(o.w / 1000, o.h / 1000);
-      const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color: 0x141a21, roughness: 0.55, metalness: 0.35, side: THREE.DoubleSide }));
-      body.position.copy(centre(o, -3));
-      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(bodyGeo), new THREE.LineBasicMaterial({ color: d.online ? 0x4d6884 : 0x2a3542 }));
-      edge.position.copy(body.position);
-      const screen = new THREE.Mesh(
-        new THREE.PlaneGeometry(r.w / 1000, r.h / 1000),
-        new THREE.MeshBasicMaterial({ color: d.online ? 0x2a3a4d : 0x181e26, side: THREE.DoubleSide }),
-      );
-      screen.position.copy(centre(r, 0));
-      const cam = S.cameraPoint(d);
-      const marker = new THREE.Mesh(new THREE.SphereGeometry(0.009, 16, 12), new THREE.MeshBasicMaterial({ color: 0x55606c }));
-      toScene(v, { x: cam.x, y: cam.y, z: 2 }, marker.position);
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.014, 0.019, 32),
-        new THREE.MeshBasicMaterial({ color: 0x55606c, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
-      );
-      ring.position.copy(marker.position);
-      const tag = label((d.order ? d.order + '. ' : '') + (d.name || d.id));
-      tag.position.copy(toScene(v, { x: o.x + o.w / 2, y: o.y + o.h + 30, z: 4 }));
-      v.wall.add(body, edge, screen, marker, ring, tag);
-      v.markers.set(d.id, { marker, ring });
-    }
-    // Floor below the wall until someone stands on it.
-    if (v.floorY === null && v.bounds) v.floorY = -(v.bounds.h / 2) / 1000 - 0.8;
-  }
-
-  const COLORS = { ok: 0x4fd1ff, stale: 0x5a6470, none: 0x3a424c, off: 0x3a424c, noPermission: 0xf0b34a, noCamera: 0xf0b34a, error: 0xf0796a };
-
-  function rayLine(v, i) {
-    let line = v.rayPool[i];
-    if (!line) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
-      line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-      line.frustumCulled = false;
-      v.rayPool[i] = line;
-      v.rays.add(line);
-    }
-    line.visible = true;
-    return line;
-  }
-
-  function frame() {
-    const v = view;
-    const t = performance.now();
-    const dt = Math.min(100, t - v.last);
-    v.last = t;
-    const now = Date.now();
-    if (data.layout) {
-      data.layout = false;
-      buildWall(v);
-      layoutTiles();
-      data.dirty = true;
-    }
-    // Tiles: on news, and twice a second for staleness.
-    if (data.dirty || t - v.lastTiles > 500) {
-      data.dirty = false;
-      v.lastTiles = t;
-      drawTiles(now);
-    }
-
-    const found = S.locatePerson(data.devices, data.reports, now);
-    // The person: eased toward the estimate, fading in and out.
-    if (found) {
-      if (v.opacity < 0.05) v.smooth = null; // reappeared: no glide from where they left
-      v.smooth = S.ease(v.smooth, found.point, dt, 160);
-    }
-    v.opacity += ((found ? 1 : 0) - v.opacity) * (1 - Math.exp(-dt / 220));
-    const p = v.person;
-    const visible = v.smooth && v.opacity > 0.01;
-    p.group.visible = p.halo.visible = !!visible;
-    let head = null;
-    if (visible) {
-      head = toScene(v, v.smooth);
-      const floorTarget = head.y - FEET;
-      v.floorY = v.floorY === null ? floorTarget : v.floorY + (floorTarget - v.floorY) * (1 - Math.exp(-dt / 2500));
-      p.group.position.copy(head);
-      p.body.scale.y = Math.min(1.3, Math.max(0.4, (head.y - v.floorY) / FEET));
-      // Facing the wall's centre.
-      p.group.rotation.y = Math.atan2(head.x, head.z) + Math.PI;
-      p.mat.opacity = v.opacity;
-      p.halo.material.opacity = 0.7 * v.opacity;
-      p.halo.position.set(head.x, (v.floorY || 0) + 0.003, head.z);
-    }
-    if (v.floorY !== null) v.grid.position.y = v.floorY;
-
-    // Camera markers by status, rays toward every face.
-    let n = 0;
-    const tmp = new THREE.Vector3();
-    for (const d of data.devices) {
-      const r = data.reports.get(d.id);
-      const st = statusOf(r, now);
-      const m = v.markers.get(d.id);
-      if (m) {
-        const col = COLORS[st.key] || COLORS.none;
-        m.marker.material.color.setHex(col);
-        m.ring.material.color.setHex(col);
-      }
-      if (st.key !== 'ok') continue;
-      const big = S.largestFace(r.sense);
-      for (const f of r.sense.faces) {
-        const ray = S.faceRay(d, f);
-        if (!ray) continue;
-        let len = S.singleRayDistance(f.aw) || 2500;
-        if (f === big && v.smooth) {
-          const s = v.smooth;
-          const along = (s.x - ray.origin.x) * ray.dir.x + (s.y - ray.origin.y) * ray.dir.y + (s.z - ray.origin.z) * ray.dir.z;
-          if (along > 100) len = along;
-        }
-        len *= 1.12;
-        const line = rayLine(v, n++);
-        const pos = line.geometry.attributes.position;
-        const colr = line.geometry.attributes.color;
-        toScene(v, ray.origin, tmp);
-        pos.setXYZ(0, tmp.x, tmp.y, 0.002);
-        toScene(v, { x: ray.origin.x + ray.dir.x * len, y: ray.origin.y + ray.dir.y * len, z: ray.dir.z * len }, tmp);
-        pos.setXYZ(1, tmp.x, tmp.y, tmp.z);
-        const k = f === big ? 1 : 0.4;
-        colr.setXYZ(0, 0.31 * k, 0.82 * k, 1.0 * k);
-        colr.setXYZ(1, 0, 0, 0);
-        pos.needsUpdate = colr.needsUpdate = true;
-      }
-    }
-    for (let i = n; i < v.rayPool.length; i++) v.rayPool[i].visible = false;
-
-    // Readouts.
-    const out = visible && found ? S.readouts(v.smooth, v.bounds) : null;
-    $('senseDist').textContent = out ? (out.distanceMm / 1000).toFixed(2) + ' m' : '–';
-    $('senseAngle').textContent = out ? Math.abs(Math.round(out.angleDeg)) + '°' + (Math.round(out.angleDeg) > 0 ? ' R' : Math.round(out.angleDeg) < 0 ? ' L' : '') : '–';
-    $('senseCount').textContent = found ? found.cameras + ' / ' + data.devices.length : '0 / ' + data.devices.length;
-    $('senseState').textContent = data.devices.length ? (found ? '· someone ' + (found.point.z / 1000).toFixed(1) + ' m away' : '· nobody seen') : '';
-
-    // Orbit around a point between the wall and the person.
-    const o = v.orbit;
-    const goal = head ? new THREE.Vector3(head.x / 2, (head.y + (v.floorY || 0)) / 2, head.z / 2) : new THREE.Vector3(0, -0.3, 1.0);
-    o.target.lerp(goal, 1 - Math.exp(-dt / 600));
-    v.camera.position.set(
-      o.target.x + o.r * Math.cos(o.el) * Math.sin(o.az),
-      o.target.y + o.r * Math.sin(o.el),
-      o.target.z + o.r * Math.cos(o.el) * Math.cos(o.az),
-    );
-    v.camera.lookAt(o.target);
-    v.renderer.render(v.scene, v.camera);
-  }
-
-  let raf = 0;
-  function loop() {
-    if (raf || !view || !wanted()) return;
-    const step = () => {
-      raf = 0;
-      if (!wanted()) return;
-      frame();
-      raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-  }
-
-  function update() {
-    if (wanted()) {
-      connect();
-      ensureView();
-      loop();
-    } else {
-      disconnect();
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-    }
-  }
-  panel.addEventListener('toggle', update);
-  document.addEventListener('visibilitychange', update);
-  update();
 </script>
 </body>
 </html>

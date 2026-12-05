@@ -16,14 +16,12 @@ import kotlin.math.sqrt
 
 /**
  * The 3D window (`effects.window`, desktop host only): a room behind the wall seen through it from
- * the eye of the person the cameras locate (PROTOCOL.md, "3D window"). Pure geometry here;
+ * a slowly drifting eye point (PROTOCOL.md, "3D window"). Pure geometry here;
  * [WindowPainter] draws it. Wall frame throughout: x right, y down the wall, z out into the room.
  */
 object Window3D {
-    /** Default eye distance from the wall with nobody in view, mm. */
-    const val DEFAULT_EYE_Z = 1500.0
-    /** The eye never comes closer than this, so the projection stays finite. */
-    const val MIN_EYE_Z = 200.0
+    /** Eye distance from the wall, mm. */
+    const val EYE_Z = 1500.0
     /** Room depth as a multiple of the wall's width. */
     const val DEPTH = 1.5
     /** Objects in front of the wall come out at most this fraction of the eye distance. */
@@ -77,19 +75,14 @@ object Window3D {
         return Room(basis, c, w, h, DEPTH * w)
     }
 
-    /**
-     * The eye at wall time [ms]: the located person blended in by [presence] (0…1) over a default
-     * eye [DEFAULT_EYE_Z] out from the wall's centre that drifts slowly.
-     */
-    fun eye(b: RectD, person: Vec3?, presence: Double, ms: Double): Vec3 {
+    /** The eye at wall time [ms]: [EYE_Z] out from the wall's centre, drifting slowly. */
+    fun eye(b: RectD, ms: Double): Vec3 {
         val t = ms / 1000.0
-        val dx = b.centerX + 0.25 * b.width * sin(2.0 * PI * t / 40.0)
-        val dy = b.centerY + 0.12 * b.height * sin(2.0 * PI * t / 29.0)
-        val k = if (person == null) 0.0 else presence.coerceIn(0.0, 1.0)
-        val x = dx + ((person?.x ?: dx) - dx) * k
-        val y = dy + ((person?.y ?: dy) - dy) * k
-        val z = DEFAULT_EYE_Z + ((person?.z ?: DEFAULT_EYE_Z) - DEFAULT_EYE_Z) * k
-        return Vec3(x, y, max(MIN_EYE_Z, z))
+        return Vec3(
+            b.centerX + 0.25 * b.width * sin(2.0 * PI * t / 40.0),
+            b.centerY + 0.12 * b.height * sin(2.0 * PI * t / 29.0),
+            EYE_Z
+        )
     }
 
     /**
@@ -226,7 +219,7 @@ class WindowPainter {
 
     /** [px]/[py] map world mm to device pixels, [ppm] is pixels per mm. */
     fun paint(
-        g: Graphics2D, width: Int, height: Int, b: RectD, down: Vec3, person: Vec3?, presence: Double, ms: Double,
+        g: Graphics2D, width: Int, height: Int, b: RectD, down: Vec3, ms: Double,
         px: (Double) -> Float, py: (Double) -> Float, ppm: Double
     ) {
         val key = b to down
@@ -236,7 +229,7 @@ class WindowPainter {
             surfaces = Window3D.surfaces(room!!)
         }
         val rm = room!!
-        val e = Window3D.eye(b, person, presence, ms)
+        val e = Window3D.eye(b, ms)
         g.color = c(0xFF05070C.toInt())
         g.fillRect(0, 0, width, height)
 

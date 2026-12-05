@@ -268,4 +268,35 @@ class ProtocolTest {
         assertFalse(Rotation.isLandscape(0) || Rotation.isLandscape(180))
         assertFalse(Rotation.isValid(360) || Rotation.isValid(-90) || Rotation.isValid(1))
     }
+
+    @Test fun deviceChimesDefaultTrueRoundTripAndMissingOrInvalidMeansTrue() {
+        assertTrue(dev("a", order = 1).chimes)
+        val state = WallState(1, Mode.PHOTO, 1.0, null, listOf(dev("a", order = 1).copy(chimes = false), dev("b", order = 2)))
+        val line = Protocol.encodeState(state)
+        val arr = JSONObject(line).getJSONArray("devices")
+        assertFalse(arr.getJSONObject(0).getBoolean("chimes"))
+        assertTrue(arr.getJSONObject(1).getBoolean("chimes"))
+        assertEquals(state, Protocol.decodeState(Protocol.parse(line)!!))
+
+        fun decode(chimesJson: String): Boolean {
+            val l = "{\"type\":\"state\",\"devices\":[{\"id\":\"a\",\"widthPx\":10,\"heightPx\":20,\"widthMm\":5,\"heightMm\":9$chimesJson}]}"
+            return Protocol.decodeState(Protocol.parse(l)!!)!!.devices.single().chimes
+        }
+        assertTrue(decode(""))
+        assertFalse(decode(",\"chimes\":false"))
+        assertTrue(decode(",\"chimes\":true"))
+        assertTrue(decode(",\"chimes\":\"false\""))
+        assertTrue(decode(",\"chimes\":0"))
+        assertTrue(decode(",\"chimes\":null"))
+    }
+
+    @Test fun setDeviceEncodesChimesOnlyWhenGiven() {
+        val o = JSONObject(Protocol.setDevice("a", chimes = false))
+        assertEquals("setDevice", o.getString("type"))
+        assertFalse(o.getBoolean("chimes"))
+        assertFalse(o.has("scale"))
+        assertFalse(o.has("rotation"))
+        assertTrue(JSONObject(Protocol.setDevice("a", chimes = true)).getBoolean("chimes"))
+        assertFalse(JSONObject(Protocol.setDevice("a", scale = 1.0)).has("chimes"))
+    }
 }

@@ -644,13 +644,14 @@ test('the control page is one self-contained file', async (t) => {
   for (const api of ['/api/status', '/api/show', '/api/next', '/api/prev', '/api/pause', '/api/resume', '/api/settings', '/api/upload', '/api/pictures/']) {
     assert.ok(html.includes(api), api);
   }
-  // The inline scripts at least parse (the camera view's module has no static imports).
-  const scripts = [...html.matchAll(/<script(?: type="module")?>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-  assert.equal(scripts.length, 2);
+  // The inline script at least parses, and it is the only script.
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 1);
   for (const script of scripts) assert.doesNotThrow(() => new Function(script));
-  // Scripts from elsewhere on this server: only these.
-  assert.deepEqual([...html.matchAll(/<script[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]), ['/sense.js']);
-  assert.deepEqual(JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(html)[1]), { imports: { three: '/vendor/three.module.js' } });
+  assert.equal((html.match(/<script\b/g) || []).length, 1, 'no scripts from elsewhere, no modules');
+  for (const gone of ['/sense.js', '/vendor/three.module.js', '/vendor/three.core.js', '/api/sense']) {
+    assert.equal((await c.req({ path: gone })).status, 404, gone);
+  }
   assert.equal((await c.req({ path: '/index.html' })).status, 200);
   assert.equal((await c.req({ method: 'HEAD', path: '/' })).body.length, 0);
 });

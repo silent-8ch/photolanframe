@@ -150,7 +150,7 @@ class FakeHost extends EventEmitter {
     this.rev = 0;
     this.stateRev = 0;
     this.answerGetState = true; // false: behave like a host that predates getState
-    this.effects = { drift: true, transition: 'fade', overlay: 'none', ball: false, window: false };
+    this.effects = { drift: true, transition: 'fade', overlay: 'none', ball: false, clock: false, window: false };
     this.view = { zoom: 1, cx: 0.5, cy: 0.5 };
     this.brightness = 0.6;
     this.legacyState = false; // true: state without the v2 fields
@@ -164,11 +164,9 @@ class FakeHost extends EventEmitter {
     this.atLeadMs = 2000; // a new image starts this far in the future
     this.rejectVideos = false; // true: a phone host, which cannot play videos
     this.videoDurationMs = null; // reported for videos when set
-    this.tilt = undefined; // { down, deg } or null in state when set
-    this.calibration = undefined; // { faceScale, cameras, at } or null in state when set
-    this.calibrate = 'ok'; // 'ok' | 'noFace' | 'silent': how calibrate messages are answered
-    this.calibrateDelayMs = 0; // a capture takes this long
     this.cameras = undefined; // boolean in state when set (missing: an older host)
+    this.chimes = undefined; // { on, volume } in state when set (missing: an older host)
+    this.chimeNows = 0; // chimeNow messages received
     this.server = net.createServer((socket) => this._onSocket(socket));
   }
 
@@ -185,9 +183,8 @@ class FakeHost extends EventEmitter {
     if (!this.legacyState) Object.assign(state, { view: this.view, effects: this.effects, tzOffsetMin: 0, ball: null });
     if (this.audio) state.audio = this.audio;
     if (this.screen) Object.assign(state, { screen: this.screen, displays: this.displays, devices: this.devices });
-    if (this.tilt !== undefined) state.tilt = this.tilt;
-    if (this.calibration !== undefined) state.calibration = this.calibration;
     if (this.cameras !== undefined) state.cameras = this.cameras;
+    if (this.chimes !== undefined) state.chimes = this.chimes;
     return JSON.stringify(state) + '\n';
   }
 
@@ -261,28 +258,6 @@ class FakeHost extends EventEmitter {
       this.broadcast(this.stateLine());
       return;
     }
-    if (msg.type === 'calibrate') {
-      // Like the desktop host: steps and finish answer only the asking socket; reset just changes the state.
-      if (this.calibrate === 'silent') return;
-      if (this.calibrateDelayMs) await new Promise((r) => setTimeout(r, this.calibrateDelayMs));
-      const reply = (body) => socket.write(JSON.stringify({ type: 'calibration', ...body }) + '\n');
-      if (msg.step) {
-        if (this.calibrate === 'noFace') return reply({ step: msg.step, error: 'no camera saw a face' });
-        return reply({ step: msg.step, cameras: 2, samples: 20 });
-      }
-      if (msg.action === 'finish') {
-        if (this.calibrate === 'noFace') return reply({ error: 'capture the centre step first' });
-        this.calibration = { faceScale: 1.06, cameras: { p1: { a: 0.97, b: 0.012, dy: -1.8 } }, at: Date.now() };
-        reply({ done: true });
-        this.broadcast(this.stateLine());
-        return;
-      }
-      if (msg.action === 'reset') {
-        this.calibration = null;
-        this.broadcast(this.stateLine());
-      }
-      return;
-    }
     if (msg.type === 'seekVideo') {
       if (this.ignoreSeek || !this.image || this.image.kind !== 'video') return;
       const position = Math.min(this.image.durationMs, Math.max(0, msg.positionMs));
@@ -298,9 +273,32 @@ class FakeHost extends EventEmitter {
     }
     if (msg.type === 'setCameras') {
       if (typeof msg.on !== 'boolean') return;
-      const changed = this.cameras !== msg.on;
+      const changed = (this.cameras === true) !== msg.on; // a missing field counts as false
       this.cameras = msg.on;
       if (changed) this.broadcast(this.stateLine());
+      return;
+    }
+    if (msg.type === 'setChimes') {
+      const next = { ...(this.chimes || { on: false, volume: 0.6 }) };
+      if (typeof msg.on === 'boolean') next.on = msg.on;
+      if (typeof msg.volume === 'number' && Number.isFinite(msg.volume)) next.volume = Math.min(1, Math.max(0, msg.volume));
+      const changed = !this.chimes || next.on !== this.chimes.on || next.volume !== this.chimes.volume;
+      this.chimes = next;
+      if (changed) this.broadcast(this.stateLine());
+      return;
+    }
+    if (msg.type === 'setDevice') {
+      // Only `chimes` is modelled; non-boolean is ignored, unknown ids too.
+      const d = this.devices.find((x) => x && x.id === msg.id);
+      if (!d || typeof msg.chimes !== 'boolean') return;
+      const changed = d.chimes !== msg.chimes;
+      d.chimes = msg.chimes;
+      if (changed) this.broadcast(this.stateLine());
+      return;
+    }
+    if (msg.type === 'chimeNow') {
+      this.chimeNows++;
+      this.emit('chimeNow');
       return;
     }
     if (msg.type === 'setBrightness') {

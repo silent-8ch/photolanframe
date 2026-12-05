@@ -18,8 +18,11 @@ enum FrameMessage: Equatable {
     case ballMove(x: Double, y: Double)
     case ballThrow(x: Double, y: Double, vx: Double, vy: Double)
     case deviceStats(DeviceStats)
-    case sense(SenseReport)
+    /// PROTOCOL.md "Tilt": gravity in the interface axes; nil when unavailable.
+    case sense(gravity: SenseVector?)
     case setCameras(on: Bool)
+    case setChimes(on: Bool? = nil, volume: Double? = nil)
+    case chimeNow
 }
 
 /// PROTOCOL.md "Device stats": sent on the control channel every 10 s. Nil fields go out as null.
@@ -44,6 +47,8 @@ enum HostMessage: Equatable {
     case state(WallState)
     /// A ripple event at world mm (`x`, `y`), host time `at` (ms).
     case ripple(x: Double, y: Double, at: Double)
+    /// PROTOCOL.md "Chimes (v5)".
+    case chime(ChimeEvent)
 }
 
 enum WallProtocol {
@@ -111,35 +116,19 @@ enum WallProtocol {
                     "fps": number(s.fps),
                     "mode": s.streaming ? "STREAM" : "LOCAL",
                     "uptimeS": finite(max(0, s.uptimeS))]
-        case .sense(let r):
-            return senseObject(r)
+        case .sense(let gravity):
+            let g: Any = gravity.flatMap { $0.isFinite ? [$0.x, $0.y, $0.z] as Any : nil } ?? NSNull()
+            return ["type": "sense", "gravity": g]
         case .setCameras(let on):
             return ["type": "setCameras", "on": on]
+        case .setChimes(let on, let volume):
+            var o: [String: Any] = ["type": "setChimes"]
+            if let v = on { o["on"] = v }
+            if let v = volume, v.isFinite { o["volume"] = FX.clamp(v, 0, 1) }
+            return o
+        case .chimeNow:
+            return ["type": "chimeNow"]
         }
-    }
-
-    /// PROTOCOL.md "Camera sensing". Anything but ok has no faces and null FOVs.
-    private static func senseObject(_ r: SenseReport) -> [String: Any] {
-        func number(_ v: Double?) -> Any { return v.flatMap { $0.isFinite ? $0 as Any : nil } ?? NSNull() }
-        func fov(_ v: Double?) -> Any { return number(v.flatMap { $0 > 0 && $0 < 180 ? $0 : nil }) }
-        let gravity: Any = r.gravity.flatMap { $0.isFinite ? [$0.x, $0.y, $0.z] as Any : nil } ?? NSNull()
-        guard r.status == .ok else {
-            return ["type": "sense", "status": r.status.rawValue, "hfov": NSNull(), "vfov": NSNull(), "faces": [Any](),
-                    "gravity": gravity]
-        }
-        let faces: [[String: Any]] = r.faces
-            .filter { [$0.x, $0.y, $0.w, $0.h].allSatisfy { $0.isFinite } }
-            .prefix(SenseReport.maxFaces)
-            .map { f in
-                ["x": FX.clamp(f.x, 0, 1), "y": FX.clamp(f.y, 0, 1),
-                 "w": FX.clamp(f.w, 0, 1), "h": FX.clamp(f.h, 0, 1),
-                 "ax": FX.clamp(finite(f.ax), -90, 90), "ay": FX.clamp(finite(f.ay), -90, 90),
-                 "aw": FX.clamp(finite(f.aw), 0, 180),
-                 "yaw": number(f.yaw.map { FX.clamp($0, -180, 180) }),
-                 "roll": number(f.roll.map { FX.clamp($0, -180, 180) })]
-            }
-        return ["type": "sense", "status": "ok", "hfov": fov(r.hfov), "vfov": fov(r.vfov), "faces": faces,
-                "gravity": gravity]
     }
 
     /// One JSON object followed by `\n`.
@@ -172,6 +161,8 @@ enum WallProtocol {
             guard let x = optionalDouble(object["x"]), let y = optionalDouble(object["y"]),
                   let at = optionalDouble(object["at"]) else { return nil }
             return .ripple(x: x, y: y, at: at)
+        case "chime":
+            return decodeChime(object).map { .chime($0) }
         default:
             return nil
         }
@@ -199,6 +190,7 @@ enum WallProtocol {
             state.effects.transition = TransitionKind(rawValue: string(fx["transition"], "")) ?? .fade
             state.effects.overlay = OverlayKind(rawValue: string(fx["overlay"], "")) ?? .none
             state.effects.ball = bool(fx["ball"], false)
+            state.effects.clock = bool(fx["clock"], false)
         }
         if let stream = object["stream"] as? [String: Any] {
             let port = int(stream["port"], 0)
@@ -208,10 +200,19 @@ enum WallProtocol {
             }
         }
         state.cameras = bool(object["cameras"], false)
+        if let chimes = object["chimes"] as? [String: Any] {
+            state.chimes.on = bool(chimes["on"], false)
+            state.chimes.volume = volume(chimes["volume"])
+        }
         state.tzOffsetMin = FX.clamp(double(object["tzOffsetMin"], 0), -1440, 1440)
         if let ball = object["ball"] as? [String: Any],
            let x = optionalDouble(ball["x"]), let y = optionalDouble(ball["y"]) {
             state.ball = WallBall(x: x, y: y, vx: double(ball["vx"], 0), vy: double(ball["vy"], 0), at: double(ball["at"], 0))
+        }
+        if let clock = object["clock"] as? [String: Any],
+           let x = optionalDouble(clock["x"]), let y = optionalDouble(clock["y"]) {
+            state.clock = WallClock(x: x, y: y, vx: double(clock["vx"], 0), vy: double(clock["vy"], 0),
+                                    at: double(clock["at"], 0), n: int64(clock["n"], 0))
         }
         if let devices = object["devices"] as? [Any] {
             var seen = Set<String>()
@@ -237,6 +238,26 @@ enum WallProtocol {
             }
         }
         return state
+    }
+
+    /// Nil without a usable `at` or `notes`. Notes with a voice outside 0–3, `hz` outside 20–2000
+    /// or no `t` are dropped; a missing `hour` means false.
+    static func decodeChime(_ object: [String: Any]) -> ChimeEvent? {
+        guard let at = optionalDouble(object["at"]), let rawNotes = object["notes"] as? [Any] else { return nil }
+        var notes: [ChimeNote] = []
+        for case let n as [String: Any] in rawNotes.prefix(Chimes.maxNotes) {
+            guard let voice = optionalDouble(n["voice"]), voice == voice.rounded(), voice >= 0, voice < 4,
+                  let hz = optionalDouble(n["hz"]), Chimes.isValidHz(hz),
+                  let t = optionalDouble(n["t"]) else { continue }
+            notes.append(ChimeNote(voice: Int(voice), hz: hz, t: t, hour: bool(n["hour"], false)))
+        }
+        var players: [String] = []
+        if let raw = object["players"] as? [Any] {
+            for case let id as String in raw.prefix(Chimes.maxPlayers) where !id.isEmpty && id.count <= 128 {
+                players.append(id)
+            }
+        }
+        return ChimeEvent(at: at, volume: volume(object["volume"]), players: players, notes: notes)
     }
 
     // MARK: Image URL
@@ -269,11 +290,26 @@ enum WallProtocol {
         return v.isFinite ? v : nil
     }
 
+    /// 0–1; missing or invalid means the default 0.6.
+    private static func volume(_ any: Any?) -> Double {
+        guard let n = any as? NSNumber else { return WallChimes.defaultVolume }
+        let v = n.doubleValue
+        return v.isFinite ? FX.clamp(v, 0, 1) : WallChimes.defaultVolume
+    }
+
     private static func int(_ any: Any?, _ fallback: Int) -> Int {
         guard let n = any as? NSNumber else { return fallback }
         let v = n.doubleValue
         guard v.isFinite, abs(v) < 1e15 else { return fallback }
         return Int(v.rounded())
+    }
+
+    /// A 64-bit integer; missing, not finite or out of range means the fallback.
+    private static func int64(_ any: Any?, _ fallback: Int64) -> Int64 {
+        guard let n = any as? NSNumber else { return fallback }
+        let v = n.doubleValue
+        guard v.isFinite, abs(v) < 9.2e18 else { return fallback }
+        return n.int64Value
     }
 
     /// Exactly 0, 90, 180 or 270; missing or anything else means 0.

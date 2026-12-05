@@ -122,11 +122,12 @@ class HostLink extends EventEmitter {
     this._tryConnect();
   }
 
-  stop() {
+  /** `farewell`: a last message, sent before the connection is closed. */
+  stop(farewell = null) {
     this._running = false;
     this._generation++;
     this._clear('_retryTimer');
-    this._teardown('stopped');
+    this._teardown('stopped', farewell);
   }
 
   /** Sends one message. False if there is no connection to send it on. */
@@ -236,7 +237,7 @@ class HostLink extends EventEmitter {
     }, this._silenceMs);
   }
 
-  _teardown(reason) {
+  _teardown(reason, farewell = null) {
     this._clear('_pingTimer');
     this._clear('_silenceTimer');
     this._clear('_connectTimer');
@@ -247,7 +248,17 @@ class HostLink extends EventEmitter {
     this.localAddress = null;
     if (socket) {
       socket.on('error', () => {});
-      socket.destroy();
+      if (was && farewell && !socket.destroyed) {
+        // Let the last message out before closing.
+        try {
+          socket.end(encodeMessage(farewell), () => socket.destroy());
+          if (socket.unref) socket.unref();
+        } catch {
+          socket.destroy();
+        }
+      } else {
+        socket.destroy();
+      }
     }
     if (was) this.emit('disconnect', reason);
   }

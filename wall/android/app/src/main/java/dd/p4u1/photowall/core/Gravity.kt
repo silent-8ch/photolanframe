@@ -1,8 +1,12 @@
 package dd.p4u1.photowall.core
 
-/**
- * PROTOCOL.md, "Tilt and calibration" → "Gravity (tilt)": the pure maths behind `sense.gravity`.
- */
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A vector in the wall's frame: x right, y down the wall, z out of the wall into the room. */
+data class Vec3(val x: Double, val y: Double, val z: Double)
+
+/** PROTOCOL.md, "Tilt": the pure maths behind `sense.gravity`. */
 object Gravity {
     /** How far back the reported average reaches. */
     const val WINDOW_NS = 500_000_000L
@@ -89,4 +93,55 @@ class GravityAverager(private val lowPass: Boolean) {
         /** Bounds memory should a sensor report far faster than asked. */
         const val MAX_SAMPLES = 512
     }
+}
+
+/** PROTOCOL.md, "Tilt": the `sense` message (gravity only) and the wall's down direction. */
+object Tilt {
+    /** Frames report once a second. */
+    const val INTERVAL_MS = 1_000L
+    /** Host limit per socket. */
+    const val MAX_PER_SECOND = 8
+    /** A gravity report older than this no longer counts. */
+    const val FRESH_MS = 3_000L
+
+    /** Frame → host. */
+    fun encode(gravity: Vec3?): String = JSONObject().put("type", "sense")
+        .put("gravity", if (gravity == null) JSONObject.NULL else JSONArray().put(r2(gravity.x)).put(r2(gravity.y)).put(r2(gravity.z)))
+        .toString()
+
+    /** The gravity of an incoming `sense`: three finite numbers with a length of 2–20 m/s², else null. */
+    fun decodeGravity(o: JSONObject): Vec3? {
+        val a = o.optJSONArray("gravity") ?: return null
+        if (a.length() != 3) return null
+        val v = DoubleArray(3)
+        for (i in 0 until 3) {
+            val n = (a.opt(i) as? Number)?.toDouble() ?: return null
+            if (n.isNaN() || n.isInfinite()) return null
+            v[i] = n
+        }
+        val len = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        return if (len in 2.0..20.0) Vec3(v[0], v[1], v[2]) else null
+    }
+
+    /**
+     * The wall's down direction from devices' gravity vectors (interface axes = wall axes, and `+z` of
+     * a device points toward the viewer, which is the wall's `+z` too): the unit average, or null.
+     */
+    fun down(gravity: List<Vec3>): Vec3? {
+        if (gravity.isEmpty()) return null
+        var x = 0.0; var y = 0.0; var z = 0.0
+        for (g in gravity) {
+            val n = Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z)
+            if (n <= 0.0) continue
+            x += g.x / n; y += g.y / n; z += g.z / n
+        }
+        val n = Math.sqrt(x * x + y * y + z * z)
+        if (n < 1e-6) return null
+        return Vec3(x / n, y / n, z / n)
+    }
+
+    /** Degrees the wall leans back for a [down] direction. */
+    fun tiltDeg(down: Vec3): Double = Math.toDegrees(Math.atan2(-down.z, down.y))
+
+    private fun r2(v: Double) = Math.round(v * 100.0) / 100.0
 }

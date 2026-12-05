@@ -388,7 +388,7 @@ test('the page shows the GIPHY attribution and may load GIPHY thumbnails', async
   assert.match(csp, /img-src 'self' blob: data: https:\/\/\*\.giphy\.com /);
   assert.ok(csp.includes(` ${c.base};`), 'plus the configured test base');
   assert.match(csp, /connect-src 'self'/);
-  for (const id of ['source', 'gq', 'grating', 'gkey', 'brightness', 'fxDrift', 'fxBall', 'fxAudience', 'fxWindow', 'fxTransition', 'fxOverlay', 'resetView']) {
+  for (const id of ['source', 'gq', 'grating', 'gkey', 'brightness', 'fxDrift', 'fxBall', 'fxClock', 'fxWindow', 'fxTransition', 'fxOverlay', 'resetView']) {
     assert.ok(html.includes(`id="${id}"`), id);
   }
   for (const api of ['/api/effects', '/api/view', '/api/brightness']) assert.ok(html.includes(api), api);
@@ -472,13 +472,13 @@ test('getState fallback: an older host that ignores it still gets the picture', 
 
 test('validators follow the enumerations and ranges of the protocol', () => {
   assert.deepEqual(validateEffects({ drift: false }), { message: { type: 'setEffects', drift: false } });
-  assert.deepEqual(validateEffects({ drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, audience: true, window: true }), {
-    message: { type: 'setEffects', drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, audience: true, window: true },
+  assert.deepEqual(validateEffects({ drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, clock: false, window: true }), {
+    message: { type: 'setEffects', drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, clock: false, window: true },
   });
   for (const v of ['fade', 'wipe', 'none']) assert.ok(validateEffects({ transition: v }).message);
   for (const v of ['none', 'snow', 'rain', 'fireflies', 'sweep']) assert.ok(validateEffects({ overlay: v }).message);
   const bad = [
-    {}, null, [], 'x', { drift: 'yes' }, { drift: 1 }, { mood: true }, { mood: false }, { drift: true, mood: false }, { ball: 'true' }, { audience: 1 }, { window: 'on' }, { transition: 'slide' }, { transition: true },
+    {}, null, [], 'x', { drift: 'yes' }, { drift: 1 }, { mood: true }, { mood: false }, { drift: true, mood: false }, { ball: 'true' }, { clock: 'true' }, { clock: 1 }, { clock: null }, { audience: true }, { window: 'on' }, { transition: 'slide' }, { transition: true },
     { overlay: 'confetti' }, { overlay: 'Snow' }, { overlay: ['snow'] }, { type: 'setImage', url: 'http://x' }, { unknown: 1 },
     { drift: true, extra: 1 }, { __proto__: null, constructor: true }, { toString: 'x' },
   ];
@@ -501,13 +501,46 @@ test('validators follow the enumerations and ranges of the protocol', () => {
   assert.deepEqual(readWallState({}), { brightness: null, effects: null, view: null });
   assert.deepEqual(readWallState({ brightness: 0.3, effects: { drift: false, overlay: 'rain', transition: 'bogus' }, view: { zoom: 2 } }), {
     brightness: 0.3,
-    effects: { drift: false, transition: 'fade', overlay: 'rain', ball: false, audience: false, window: false },
+    effects: { drift: false, transition: 'fade', overlay: 'rain', ball: false, clock: false, window: false },
     view: { zoom: 2, cx: 0.5, cy: 0.5 },
   });
+  assert.deepEqual(validateEffects({ clock: true }), { message: { type: 'setEffects', clock: true } });
+  assert.equal(readWallState({ effects: { clock: true } }).effects.clock, true);
+  assert.equal(readWallState({ effects: { clock: 'yes' } }).effects.clock, false);
   // `mood` is no longer an effect: ignored in state; `window` is read like the other switches.
-  assert.deepEqual(readWallState({ effects: { mood: true, window: true, audience: 'yes' } }).effects, {
-    drift: true, transition: 'fade', overlay: 'none', ball: false, audience: false, window: true,
+  assert.deepEqual(readWallState({ effects: { mood: true, window: true, audience: true } }).effects, {
+    drift: true, transition: 'fade', overlay: 'none', ball: false, clock: false, window: true,
   });
+});
+
+test('wall settings: the clock switch is sent as setEffects and reflected in the status', async (t) => {
+  const c = await setup(t);
+  let s = await c.showing('a.png');
+  assert.equal(s.wall.effects.clock, false);
+  const sent = () => c.host.lines.filter((l) => l.type === 'setEffects');
+
+  let r = await c.post('/api/effects', { clock: true });
+  assert.equal(r.status, 200);
+  s = await c.until((st) => st.wall && st.wall.effects.clock === true && st, 'clock on in status');
+  assert.equal(s.wall.effects.ball, false, 'the other effects are untouched');
+  r = await c.post('/api/effects', { clock: false });
+  assert.equal(r.status, 200);
+  await c.until((st) => st.wall && st.wall.effects.clock === false && st, 'clock off in status');
+  assert.deepEqual(sent(), [{ type: 'setEffects', clock: true }, { type: 'setEffects', clock: false }]);
+
+  for (const v of ['true', 1, null, [true]]) {
+    r = await c.post('/api/effects', { clock: v });
+    assert.equal(r.status, 400, JSON.stringify(v));
+    assert.equal(typeof r.json.error, 'string');
+  }
+  await new Promise((res) => setTimeout(res, 50));
+  assert.equal(sent().length, 2);
+
+  // A host that does not report the clock (an older app): off.
+  delete c.host.effects.clock;
+  await c.post('/api/effects', { drift: false });
+  s = await c.until((st) => st.wall && st.wall.effects.drift === false && st, 'state from a host without the clock');
+  assert.equal(s.wall.effects.clock, false);
 });
 
 test('wall settings: the endpoints send setEffects / setView / setBrightness and reflect the state', async (t) => {
@@ -515,7 +548,7 @@ test('wall settings: the endpoints send setEffects / setView / setBrightness and
   let s = await c.showing('a.png');
   assert.deepEqual(s.wall, {
     brightness: 0.6,
-    effects: { drift: true, transition: 'fade', overlay: 'none', ball: false, audience: false, window: false },
+    effects: { drift: true, transition: 'fade', overlay: 'none', ball: false, clock: false, window: false },
     view: { zoom: 1, cx: 0.5, cy: 0.5 },
   });
   assert.deepEqual(s.limits.transitions, ['fade', 'wipe', 'none']);
@@ -525,12 +558,12 @@ test('wall settings: the endpoints send setEffects / setView / setBrightness and
   let r = await c.post('/api/effects', { drift: false, overlay: 'snow' });
   assert.equal(r.status, 200);
   s = await c.until((st) => st.wall && st.wall.effects.overlay === 'snow' && st, 'effects in status');
-  assert.deepEqual(s.wall.effects, { drift: false, transition: 'fade', overlay: 'snow', ball: false, audience: false, window: false });
+  assert.deepEqual(s.wall.effects, { drift: false, transition: 'fade', overlay: 'snow', ball: false, clock: false, window: false });
   await c.post('/api/effects', { transition: 'wipe', ball: true, window: true });
   await c.post('/api/brightness', { value: 0.35 });
   await c.post('/api/view', { zoom: 1, cx: 0.5, cy: 0.5 });
   s = await c.until((st) => st.wall && st.wall.brightness === 0.35 && st, 'brightness in status');
-  assert.deepEqual(s.wall.effects, { drift: false, transition: 'wipe', overlay: 'snow', ball: true, audience: false, window: true });
+  assert.deepEqual(s.wall.effects, { drift: false, transition: 'wipe', overlay: 'snow', ball: true, clock: false, window: true });
   assert.deepEqual(sent(), [
     { type: 'setEffects', drift: false, overlay: 'snow' },
     { type: 'setEffects', transition: 'wipe', ball: true, window: true },

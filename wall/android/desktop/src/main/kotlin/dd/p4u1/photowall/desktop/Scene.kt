@@ -8,9 +8,6 @@ import dd.p4u1.photowall.core.Placement
 import dd.p4u1.photowall.core.Protocol
 import dd.p4u1.photowall.core.RectD
 import dd.p4u1.photowall.core.RippleSet
-import dd.p4u1.photowall.core.SenseLocator
-import dd.p4u1.photowall.core.SenseReport
-import dd.p4u1.photowall.core.Vec3
 import dd.p4u1.photowall.core.StreamProtocol
 import dd.p4u1.photowall.core.WallState
 
@@ -138,50 +135,9 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
         }
     }
 
-    // ---- the person in front of the wall, for the audience (guarded by `sense`)
-    private val sense = HashMap<String, Pair<SenseReport, Long>>()
-    private var personAt = 0.0
-    private var px = 0.0
-    private var py = 0.0
-    private var pz = 1500.0
-    private var presence = 0.0
-    private var seen = false
-
-    /** The host's `sense` listener: the latest report per device. */
-    fun onSense(id: String, at: Long, report: SenseReport) {
-        synchronized(sense) { sense[id] = report to at }
-    }
-
-    /**
-     * The eased person position (world mm, z into the room) at wall time [wallMs] into [out] as
-     * x, y, z, presence (0 nobody … 1 seen). Easing makes the faces' eyes glide instead of jitter.
-     */
-    fun person(wallMs: Double, out: DoubleArray) {
-        val st = shot?.state
-        val devices = st?.devices ?: emptyList()
-        synchronized(sense) {
-            if (wallMs > personAt) {
-                val dt = if (personAt == 0.0) 0.0 else ((wallMs - personAt) / 1000.0).coerceAtMost(0.25)
-                personAt = wallMs
-                val fix = SenseLocator.locate(devices, sense, System.currentTimeMillis(), st?.calibration)
-                if (fix != null) {
-                    val p = fix.point
-                    if (!seen) { px = p.x; py = p.y; pz = p.z } // jump to the first fix, then glide
-                    val k = 1.0 - Math.exp(-dt / PERSON_EASE_S)
-                    px += (p.x - px) * k; py += (p.y - py) * k; pz += (p.z - pz) * k
-                    seen = true
-                }
-                val target = if (fix != null) 1.0 else 0.0
-                presence += (target - presence) * (1.0 - Math.exp(-dt / PRESENCE_EASE_S))
-                if (presence < 0.001 && fix == null) seen = false
-            }
-            out[0] = px; out[1] = py; out[2] = pz; out[3] = if (seen) presence else 0.0
-        }
-    }
-
     /**
      * The wall's "down" (unit, wall frame: x right, y down the wall, z out into the room) into [out];
-     * `(0, 1, 0)` for an upright wall or when no device reports gravity (PROTOCOL.md, "Tilt and calibration").
+     * `(0, 1, 0)` for an upright wall or when no device reports gravity (PROTOCOL.md, "Tilt").
      */
     fun down(out: DoubleArray) {
         val t = shot?.state?.tilt
@@ -208,12 +164,6 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
             }
             return n
         }
-    }
-
-    companion object {
-        /** Time constants (s) for the person's position and for faces turning to / away from them. */
-        const val PERSON_EASE_S = 0.15
-        const val PRESENCE_EASE_S = 0.4
     }
 
     fun close() {

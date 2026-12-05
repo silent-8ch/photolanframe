@@ -76,13 +76,15 @@ object Protocol {
         JSONObject().put("type", "moveDevice").put("id", id).put("x", x).put("y", y).toString()
 
     fun setDevice(
-        id: String, scale: Double? = null, bezelX: Double? = null, bezelY: Double? = null, rotation: Int? = null
+        id: String, scale: Double? = null, bezelX: Double? = null, bezelY: Double? = null, rotation: Int? = null,
+        chimes: Boolean? = null
     ): String {
         val o = JSONObject().put("type", "setDevice").put("id", id)
         if (scale != null) o.put("scale", scale)
         if (bezelX != null) o.put("bezelX", bezelX)
         if (bezelY != null) o.put("bezelY", bezelY)
         if (rotation != null) o.put("rotation", rotation)
+        if (chimes != null) o.put("chimes", chimes)
         return o.toString()
     }
 
@@ -92,6 +94,10 @@ object Protocol {
         JSONObject().put("type", "setBrightness").put("value", value).toString()
 
     fun setCameras(on: Boolean): String = JSONObject().put("type", "setCameras").put("on", on).toString()
+
+    fun setChimes(on: Boolean? = null, volume: Double? = null): String = Chimes.setChimes(on, volume)
+
+    fun chimeNow(): String = Chimes.chimeNow()
 
     fun forget(id: String): String = JSONObject().put("type", "forget").put("id", id).toString()
 
@@ -122,6 +128,7 @@ object Protocol {
             .put("widthMm", d.widthMm).put("heightMm", d.heightMm)
             .put("scale", d.scale).put("x", d.x).put("y", d.y)
             .put("bezelX", d.bezelX).put("bezelY", d.bezelY).put("rotation", d.rotation)
+            .put("chimes", d.chimes)
     }
 
     fun encodeState(s: WallState): String {
@@ -149,6 +156,7 @@ object Protocol {
         o.put("effects", effectsToJson(s.effects))
         o.put("tzOffsetMin", s.tzOffsetMin)
         o.put("cameras", s.cameras)
+        o.put("chimes", Chimes.settingsToJson(s.chimes))
         val ball = s.ball
         if (ball == null) {
             o.put("ball", JSONObject.NULL)
@@ -159,6 +167,15 @@ object Protocol {
                     .put("at", Math.round(ball.at))
             )
         }
+        val clock = s.clock
+        if (clock == null) {
+            o.put("clock", JSONObject.NULL)
+        } else {
+            o.put(
+                "clock", JSONObject().put("x", clock.x).put("y", clock.y).put("vx", clock.vx).put("vy", clock.vy)
+                    .put("at", Math.round(clock.at)).put("n", clock.n)
+            )
+        }
         s.stream?.let { o.put("stream", JSONObject().put("port", it.port).put("fps", it.fps)) }
         s.audio?.let { o.put("audio", audioToJson(it)) }
         s.screen?.let { o.put("screen", ScreenMath.toJson(it)) }
@@ -167,12 +184,11 @@ object Protocol {
         if (tilt != null) {
             o.put(
                 "tilt", JSONObject().put("down", JSONArray().put(tilt.x).put(tilt.y).put(tilt.z))
-                    .put("deg", Math.round(CalibrationMath.tiltDeg(tilt) * 10.0) / 10.0)
+                    .put("deg", Math.round(Tilt.tiltDeg(tilt) * 10.0) / 10.0)
             )
         } else {
             o.put("tilt", JSONObject.NULL)
         }
-        o.put("calibration", s.calibration?.let { CalibrationMath.toJson(it) } ?: JSONObject.NULL)
         return o.toString()
     }
 
@@ -224,7 +240,8 @@ object Protocol {
             y = num(o, "y") ?: 0.0,
             bezelX = num(o, "bezelX") ?: 0.0,
             bezelY = num(o, "bezelY") ?: 0.0,
-            rotation = rotation(o) ?: 0 // missing (old host / old persisted state) or invalid means 0
+            rotation = rotation(o) ?: 0, // missing (old host / old persisted state) or invalid means 0
+            chimes = (o.opt("chimes") as? Boolean) ?: true // missing or invalid means true
         )
     }
 
@@ -267,7 +284,9 @@ object Protocol {
             audio = o.optJSONObject("audio")?.let { decodeAudio(it, AudioState()) },
             screen = o.optJSONObject("screen")?.let { ScreenMath.patch(ScreenState(), it) },
             displays = ScreenMath.decodeDisplays(o.optJSONArray("displays")),
-            cameras = o.opt("cameras") == true
+            cameras = o.opt("cameras") == true,
+            chimes = Chimes.decodeSettings(o.optJSONObject("chimes")),
+            clock = decodeClock(o.optJSONObject("clock"))
         )
     }
 
@@ -277,7 +296,7 @@ object Protocol {
 
     fun effectsToJson(e: Effects): JSONObject = JSONObject().put("drift", e.drift)
         .put("transition", e.transition).put("overlay", e.overlay).put("ball", e.ball)
-        .put("audience", e.audience).put("window", e.window)
+        .put("window", e.window).put("clock", e.clock)
 
     /** Missing object or fields mean the defaults (1 / 0.5 / 0.5); values are clamped. */
     fun decodeView(o: JSONObject?): ViewState {
@@ -293,8 +312,8 @@ object Protocol {
             transition = str(o, "transition")?.takeIf { it in Fx.TRANSITIONS },
             overlay = str(o, "overlay")?.takeIf { it in Fx.OVERLAYS },
             ball = o.opt("ball") as? Boolean,
-            audience = o.opt("audience") as? Boolean,
-            window = o.opt("window") as? Boolean
+            window = o.opt("window") as? Boolean,
+            clock = o.opt("clock") as? Boolean
         )
     }
 
@@ -305,6 +324,14 @@ object Protocol {
         val x = num(o, "x") ?: return null
         val y = num(o, "y") ?: return null
         return Ball(x, y, num(o, "vx") ?: 0.0, num(o, "vy") ?: 0.0, num(o, "at") ?: 0.0)
+    }
+
+    /** A missing or malformed `clock` means null (nothing is drawn); missing velocity, time or count mean 0. */
+    fun decodeClock(o: JSONObject?): ClockSegment? {
+        if (o == null) return null
+        val x = num(o, "x") ?: return null
+        val y = num(o, "y") ?: return null
+        return ClockSegment(x, y, num(o, "vx") ?: 0.0, num(o, "vy") ?: 0.0, num(o, "at") ?: 0.0, long(o, "n") ?: 0L)
     }
 
     fun audioToJson(a: AudioState): JSONObject = JSONObject().put("enabled", a.enabled).put("volume", a.volume)
@@ -332,9 +359,9 @@ object Protocol {
         if (p.drift != null) o.put("drift", p.drift)
         if (p.transition != null) o.put("transition", p.transition)
         if (p.overlay != null) o.put("overlay", p.overlay)
-        if (p.audience != null) o.put("audience", p.audience)
         if (p.window != null) o.put("window", p.window)
         if (p.ball != null) o.put("ball", p.ball)
+        if (p.clock != null) o.put("clock", p.clock)
         return o.toString()
     }
 

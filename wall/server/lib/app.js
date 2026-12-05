@@ -9,9 +9,7 @@ const { HostLink, buildImageUrl, normalizeAddress, CONTROL_PORT } = require('./h
 const { createDiscovery } = require('./discovery');
 const { createHandler, MAX_UPLOAD_BYTES, MAX_VIDEO_BYTES } = require('./http');
 const { Giphy, RATINGS, isGiphyId, isGiphyKey } = require('./giphy');
-const { readAudioState, readCalibrationReply, readCameras, readDevices, readScreenState, readWallState, wallAspect, TRANSITIONS, OVERLAYS, BRIGHTNESS } = require('./wall');
-const { readGeometry, tidyCalibration, tidyTilt } = require('./sense');
-const { SenseHub } = require('./sensehub');
+const { readAudioState, readChimes, readDevices, readScreenState, readWallState, setCameras, wallAspect, TRANSITIONS, OVERLAYS, BRIGHTNESS } = require('./wall');
 const net = require('node:net');
 
 const SERVER_DIR = path.resolve(__dirname, '..');
@@ -22,7 +20,6 @@ const VIDEO_CONFIRM_TIMEOUT_MS = 10 * 60 * 1000; // the host copies and probes t
 const VIDEO_PAD_MS = 2000; // a video is kept for its length plus this
 const LOOP_FALLBACK_MS = 2000; // how long a looping seekVideo may go unanswered
 const STATE_WAIT_MS = 3000; // how long to wait for the answer to getState
-const CALIBRATE_TIMEOUT_MS = 5000; // a capture takes the host 2 s
 const SOURCES = ['folder', 'giphy', 'both'];
 const GIPHY_PREFIX = 'giphy:';
 
@@ -47,6 +44,7 @@ function loadSettings(file) {
     if (typeof o.paused === 'boolean') s.paused = o.paused;
     if (typeof o.shuffle === 'boolean') s.shuffle = o.shuffle;
     if (typeof o.current === 'string') s.current = o.current;
+    if (typeof o.cameras === 'boolean') s.cameras = o.cameras;
     if (SOURCES.includes(o.source)) s.source = o.source;
     if (typeof o.giphyQuery === 'string') s.giphyQuery = o.giphyQuery.slice(0, 100);
     if (RATINGS.includes(o.giphyRating)) s.giphyRating = o.giphyRating;
@@ -77,7 +75,7 @@ function remoteGiphyUrl(localAddress, port, id, version) {
  * Options: dir, port, host, hostPort, stateFile, cacheDir, sipsPath,
  * ffmpegPath, giphyKey, giphyBase, log, and for tests: timers, now, random,
  * discovery, linkOptions, rescanMs, maxUploadBytes, watch, stateWaitMs,
- * giphyOptions, runSips, runFfmpeg, calibrateTimeoutMs.
+ * giphyOptions, runSips, runFfmpeg.
  */
 function createApp(opts = {}) {
   const dir = path.resolve(opts.dir || path.join(SERVER_DIR, 'pictures'));
@@ -90,7 +88,6 @@ function createApp(opts = {}) {
   const hostPort = opts.hostPort || CONTROL_PORT;
   const rescanMs = opts.rescanMs ?? 15000;
   const stateWaitMs = opts.stateWaitMs ?? STATE_WAIT_MS;
-  const calibrateTimeoutMs = opts.calibrateTimeoutMs ?? CALIBRATE_TIMEOUT_MS;
   // A key given when starting the server wins over one saved from the page.
   const startKey = isGiphyKey(opts.giphyKey) ? opts.giphyKey : null;
 
@@ -147,10 +144,7 @@ function createApp(opts = {}) {
   let aspect = null; // width / height of the wall
   let imagePort = null; // the host's image port, once a state has named it
   let devices = [];
-  // The cameras' latest reports, sent live to the page (PROTOCOL.md, "Camera sensing").
-  const sense = new SenseHub({ now, ...(opts.senseOptions || {}) });
   let statsTimer = null;
-  let calibrating = null; // { message, resolve, timer }: a calibrate sent, its answer not yet in
   let loopTimer = null; // fires when a video that should loop ends
   let loopFallback = null;
   let loopWaiting = false; // seekVideo sent, no state yet
@@ -158,7 +152,7 @@ function createApp(opts = {}) {
   let videoSeenUrl = null;
   let videoSeenAt = 0;
   let audio = null; // the host's sound settings; null when unknown or it has none
-  let cameras = null; // whether the frames' cameras are on; null when unknown
+  let chimes = null; // the host's chime settings {on, volume}; null when unknown
   let awaitingState = false; // connected, getState sent, no state seen yet
   let stateTimer = null;
   let pending = null; // { url, name, retried, timer }
@@ -323,15 +317,10 @@ function createApp(opts = {}) {
       if (hostImage && typeof img.at === 'number' && img.at > 0) hostImage.at = img.at;
       wall = readWallState(msg);
       audio = readAudioState(msg);
-      cameras = readCameras(msg);
+      chimes = readChimes(msg);
       sharing = readScreenState(msg);
       aspect = wallAspect(msg.devices);
       devices = readDevices(msg);
-      sense.setDevices(readGeometry(msg.devices));
-      sense.setTilt(tidyTilt(msg.tilt));
-      sense.setCalibration(tidyCalibration(msg.calibration));
-      // A reset is not answered by itself: its state says it is done.
-      if (calibrating && calibrating.message.action === 'reset' && sense.calibration === null) endCalibrate(200, { reset: true });
       if (img && typeof img === 'object' && Number.isInteger(img.port) && img.port > 0 && img.port < 65536) imagePort = img.port;
       // The slideshow leaves the wall alone while a screen is shared.
       slideshow.suspend(!!(sharing.screen && sharing.screen.active));
@@ -393,15 +382,6 @@ function createApp(opts = {}) {
         const local = sent !== null && sent <= now() ? (sent + now()) / 2 : now();
         hostClockOffset = msg.host - local;
       }
-    } else if (msg.type === 'sense') {
-      sense.update(msg);
-    } else if (msg.type === 'calibration') {
-      // The answer to our calibrate: a step names itself, finish and reset do not.
-      if (!calibrating) return;
-      const reply = readCalibrationReply(msg);
-      const step = calibrating.message.step;
-      if (step ? reply.step !== step : msg.step !== undefined) return;
-      endCalibrate(reply.error ? 422 : 200, reply);
     } else if (msg.type === 'nav') {
       // Someone swiped on a frame.
       if (msg.dir === 1) ctl.next();
@@ -413,7 +393,7 @@ function createApp(opts = {}) {
     hostImage = null;
     wall = null;
     audio = null;
-    cameras = null;
+    chimes = null;
     hostClockOffset = 0;
     sharing = { screen: null, displays: null };
     slideshow.suspend(false);
@@ -426,8 +406,9 @@ function createApp(opts = {}) {
     // it; then the current picture is simply sent after a short wait.
     awaitingState = true;
     link.send({ type: 'getState' });
-    // Every frame's camera reports, forwarded to us from now on.
-    link.send({ type: 'watchSense', on: true });
+    // A wall is never left on its cameras: a turn in progress ends here
+    // (which sends it), and otherwise the host is told so anyway.
+    if (!slideshow.endCameraTurn()) link.send(setCameras(false));
     clearStateTimer();
     stateTimer = timers.setTimeout(() => {
       stateTimer = null;
@@ -440,15 +421,13 @@ function createApp(opts = {}) {
     hostImage = null;
     wall = null;
     audio = null;
-    cameras = null;
+    chimes = null;
     hostClockOffset = 0;
     sharing = { screen: null, displays: null };
     slideshow.suspend(false);
     clearLoop();
     loopWaiting = false;
     devices = [];
-    sense.clear();
-    endCalibrate(503, { error: 'Lost the connection to the wall' });
     awaitingState = false;
     clearStateTimer();
     clearPending();
@@ -567,32 +546,11 @@ function createApp(opts = {}) {
     return link.send(message) ? 'ok' : 'offline';
   }
 
-  /**
-   * Sends a validated `calibrate` message and waits for the host's answer.
-   * Resolves to `{ code, body }` for the page: 200 with the reply, 422 when
-   * the host says it failed, 409 while another one is under way, 503 without
-   * a host, 504 when it does not answer.
-   */
-  function calibrate(message) {
-    return new Promise((resolve) => {
-      if (!link.connected) return resolve({ code: 503, body: { error: 'Not connected to the wall' } });
-      if (calibrating) return resolve({ code: 409, body: { error: 'A calibration step is already under way' } });
-      if (!link.send(message)) return resolve({ code: 503, body: { error: 'Not connected to the wall' } });
-      const mine = { message, resolve, timer: null };
-      mine.timer = timers.setTimeout(() => {
-        mine.timer = null;
-        if (calibrating === mine) endCalibrate(504, { error: 'The wall host did not answer (it may need an update)' });
-      }, calibrateTimeoutMs);
-      calibrating = mine;
-    });
-  }
-
-  function endCalibrate(code, body) {
-    const c = calibrating;
-    if (!c) return;
-    calibrating = null;
-    if (c.timer !== null) timers.clearTimeout(c.timer);
-    c.resolve({ code, body });
+  /** Sends a message about one device (`message.id`). 'ok' | 'offline' | 'unknown'. */
+  function deviceSend(message) {
+    if (!link.connected) return 'offline';
+    if (!devices.some((d) => d.id === message.id)) return 'unknown';
+    return link.send(message) ? 'ok' : 'offline';
   }
 
   /** Sends a wall-wide setting to the host. False when there is no connection. */
@@ -665,6 +623,7 @@ function createApp(opts = {}) {
     if (feed.giphyQuery) settings.giphyQuery = feed.giphyQuery;
     if (feed.giphyRating !== 'g') settings.giphyRating = feed.giphyRating;
     if (feed.giphyKey) settings.giphyKey = feed.giphyKey;
+    if (slideshow.cameras) settings.cameras = true;
     const text = JSON.stringify(settings);
     if (text === lastSaved) return;
     try {
@@ -676,6 +635,10 @@ function createApp(opts = {}) {
   }
 
   slideshow.on('tick', rescan);
+  // A camera turn (PROTOCOL.md, "Camera turn"): every phone mirrors its own camera meanwhile.
+  slideshow.on('cameras', (on) => {
+    if (wallSend(setCameras(on))) log(on ? 'camera turn' : 'camera turn over');
+  });
   slideshow.on('show', () => {
     holdVideo();
     push();
@@ -745,11 +708,11 @@ function createApp(opts = {}) {
       devices,
       // Sound (desktop host only): null when the host reports none.
       audio,
-      // Whether the frames' cameras are on (PROTOCOL.md, "Turning the cameras on and off"); null when not connected.
-      cameras,
-      // How far the wall leans back and the camera calibration (PROTOCOL.md, "Tilt and calibration"); null when unknown / none.
-      tilt: sense.tilt,
-      calibration: sense.calibration,
+      // Camera turns (PROTOCOL.md, "Camera turn"): the setting, and whether one is in progress.
+      cameras: slideshow.cameras,
+      cameraTurn: slideshow.cameraTurn,
+      // The Westminster chimes (PROTOCOL.md, "Chimes (v5)"): {on, volume}; null when not connected.
+      chimes,
       nextAt: slideshow.nextAt,
       now: now(),
       lastError,
@@ -785,10 +748,9 @@ function createApp(opts = {}) {
     deletePicture,
     settleUpload,
     wallSend,
+    deviceSend,
     seek,
-    calibrate,
     screenshot,
-    sense,
     displays: () => sharing.displays,
     show: (name) => {
       rescan();
@@ -804,6 +766,7 @@ function createApp(opts = {}) {
     },
     pause: () => slideshow.pause(),
     resume: () => slideshow.resume(),
+    setCameras: (on) => slideshow.setCameras(on),
     /** Values must already be validated (see http.js). */
     applySettings: ({ interval, shuffle, source, giphyQuery, giphyRating, giphyKey } = {}) => {
       if (interval !== undefined) slideshow.setInterval(interval);
@@ -884,14 +847,14 @@ function createApp(opts = {}) {
 
   async function stop() {
     running = false;
-    link.stop();
+    // The wall is not left on its cameras.
+    link.stop(setCameras(false));
     slideshow.stop();
     giphy.close();
     clearPending();
     clearRetry();
     clearStateTimer();
     clearLoop();
-    endCalibrate(503, { error: 'The feed is stopping' });
     if (statsTimer) clearInterval(statsTimer);
     statsTimer = null;
     if (watcher) watcher.close();
@@ -902,7 +865,6 @@ function createApp(opts = {}) {
     rescanTimer = null;
     if (discovery) discovery.close();
     library.close();
-    sense.close();
     if (server) {
       const s = server;
       server = null;
@@ -913,7 +875,7 @@ function createApp(opts = {}) {
     }
   }
 
-  return { start, stop, status, ctl, link, sense, slideshow, library, giphy, get port() { return httpPort; } };
+  return { start, stop, status, ctl, link, slideshow, library, giphy, get port() { return httpPort; } };
 }
 
 module.exports = {

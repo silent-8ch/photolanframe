@@ -241,7 +241,7 @@ test('status.devices: stats and stream numbers per device, tidied', async (t) =>
     stream: { level: 2, fps: 30, shown: 29, late: 1, dropped: 0 },
   };
   const expected = {
-    id: 'dev-1', name: 'Jelly-Pro', platform: 'android', order: 1, online: true,
+    id: 'dev-1', name: 'Jelly-Pro', platform: 'android', order: 1, online: true, chimes: true,
     stats: { battery: 0.82, charging: true, tempC: 46.5, thermal: 'fair', fps: 28.7, mode: 'STREAM', uptimeS: 5400, at: 1796155079788 },
     stream: { level: 2, fps: 30, shown: 29, late: 1, dropped: 0 },
   };
@@ -255,7 +255,7 @@ test('status.devices: stats and stream numbers per device, tidied', async (t) =>
   ] });
   assert.deepEqual(out[0].stats, { battery: null, charging: null, tempC: null, thermal: null, fps: null, mode: null, uptimeS: 12, at: 5 });
   assert.equal(out[0].stream, null);
-  assert.deepEqual(out[1], { id: 'old', name: 'Old', platform: '', order: 3, online: false, stats: null, stream: null });
+  assert.deepEqual(out[1], { id: 'old', name: 'Old', platform: '', order: 3, online: false, chimes: true, stats: null, stream: null });
   assert.equal(out[2].stats.battery, 1);
   assert.deepEqual(out[2].stream, { level: 1, fps: null, shown: 20, late: null, dropped: null });
   assert.equal(out.length, 3);
