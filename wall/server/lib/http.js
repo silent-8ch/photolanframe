@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { pipeline } = require('node:stream');
 const { sanitizeFilename, looksLikeImage, placeUnique, isVideo } = require('./pictures');
 const { RATINGS, cleanQuery, isGiphyKey } = require('./giphy');
-const { validateAudio, validateBrightness, validateCameras, validateChimeNow, validateChimes, validateDeviceChimes, validateEffects, validateScreen, validateSeek, validateView } = require('./wall');
+const { validateAudio, validateBrightness, validateCameras, validateChimeNow, validateChimes, validateDeviceChimes, validateEffects, validateInfo, validateInfoShow, validateScreen, validateSeek, validateView } = require('./wall');
 
 const SOURCES = ['folder', 'giphy', 'both'];
 const REMOTE_GIPHY = /^\/remote\/giphy\/([A-Za-z0-9]{1,64})\.gif$/;
@@ -366,7 +366,7 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
     }
 
     const isDelete = pathname.startsWith('/api/pictures/');
-    const posts = ['/api/show', '/api/next', '/api/prev', '/api/pause', '/api/resume', '/api/settings', '/api/upload', '/api/seek', '/api/screen', '/api/cameras', ...Object.keys(WALL)];
+    const posts = ['/api/show', '/api/next', '/api/prev', '/api/pause', '/api/resume', '/api/settings', '/api/upload', '/api/seek', '/api/screen', '/api/info', '/api/info/show', '/api/cameras', ...Object.keys(WALL)];
     if (!isDelete && !posts.includes(pathname)) return sendError(res, 404, 'Not found');
     const want = isDelete ? 'DELETE' : 'POST';
     if (method !== want) return methodNotAllowed(res, want);
@@ -398,6 +398,20 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
         case '/api/screen': {
           const checked = validateScreen(body, ctl.displays());
           if (checked.error) return sendError(res, 400, checked.error);
+          if (!ctl.wallSend(checked.message)) return sendError(res, 503, 'Not connected to the wall');
+          break;
+        }
+        case '/api/info': {
+          // The info pages of the desktop host; a Google Maps key in it is passed on, never kept or logged here.
+          const checked = validateInfo(body);
+          if (checked.error) return sendError(res, 400, checked.error);
+          if (!ctl.wallSend(checked.message)) return sendError(res, 503, 'Not connected to the wall');
+          break;
+        }
+        case '/api/info/show': {
+          const checked = validateInfoShow(body);
+          if (checked.error) return sendError(res, 400, checked.error);
+          if (!ctl.hasInfo()) return sendError(res, 409, 'This wall host has no info pages');
           if (!ctl.wallSend(checked.message)) return sendError(res, 503, 'Not connected to the wall');
           break;
         }

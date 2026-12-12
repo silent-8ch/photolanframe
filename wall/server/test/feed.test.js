@@ -392,7 +392,7 @@ test('the page shows the GIPHY attribution and may load GIPHY thumbnails', async
     assert.ok(html.includes(`id="${id}"`), id);
   }
   for (const api of ['/api/effects', '/api/view', '/api/brightness']) assert.ok(html.includes(api), api);
-  for (const v of ['fade', 'wipe', 'none', 'snow', 'rain', 'fireflies', 'sweep']) assert.ok(html.includes(`value="${v}"`), v);
+  for (const v of ['fade', 'wipe', 'wipe-left', 'wipe-down', 'wipe-up', 'slide', 'zoom', 'circle', 'random', 'none', 'snow', 'rain', 'fireflies', 'sweep']) assert.ok(html.includes(`value="${v}"`), v);
 });
 
 // ---------------------------------------------------------------- nav / getState
@@ -475,10 +475,10 @@ test('validators follow the enumerations and ranges of the protocol', () => {
   assert.deepEqual(validateEffects({ drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, clock: false, window: true }), {
     message: { type: 'setEffects', drift: true, transition: 'wipe', overlay: 'fireflies', ball: false, clock: false, window: true },
   });
-  for (const v of ['fade', 'wipe', 'none']) assert.ok(validateEffects({ transition: v }).message);
+  for (const v of ['fade', 'wipe', 'wipe-left', 'wipe-down', 'wipe-up', 'slide', 'zoom', 'circle', 'random', 'none']) assert.ok(validateEffects({ transition: v }).message);
   for (const v of ['none', 'snow', 'rain', 'fireflies', 'sweep']) assert.ok(validateEffects({ overlay: v }).message);
   const bad = [
-    {}, null, [], 'x', { drift: 'yes' }, { drift: 1 }, { mood: true }, { mood: false }, { drift: true, mood: false }, { ball: 'true' }, { clock: 'true' }, { clock: 1 }, { clock: null }, { audience: true }, { window: 'on' }, { transition: 'slide' }, { transition: true },
+    {}, null, [], 'x', { drift: 'yes' }, { drift: 1 }, { mood: true }, { mood: false }, { drift: true, mood: false }, { ball: 'true' }, { clock: 'true' }, { clock: 1 }, { clock: null }, { audience: true }, { window: 'on' }, { transition: 'spin' }, { transition: true },
     { overlay: 'confetti' }, { overlay: 'Snow' }, { overlay: ['snow'] }, { type: 'setImage', url: 'http://x' }, { unknown: 1 },
     { drift: true, extra: 1 }, { __proto__: null, constructor: true }, { toString: 'x' },
   ];
@@ -551,7 +551,7 @@ test('wall settings: the endpoints send setEffects / setView / setBrightness and
     effects: { drift: true, transition: 'fade', overlay: 'none', ball: false, clock: false, window: false },
     view: { zoom: 1, cx: 0.5, cy: 0.5 },
   });
-  assert.deepEqual(s.limits.transitions, ['fade', 'wipe', 'none']);
+  assert.deepEqual(s.limits.transitions, ['fade', 'wipe', 'wipe-left', 'wipe-down', 'wipe-up', 'slide', 'zoom', 'circle', 'random', 'none']);
   assert.deepEqual(s.limits.overlays, ['none', 'snow', 'rain', 'fireflies', 'sweep']);
   const sent = () => c.host.lines.filter((l) => ['setEffects', 'setView', 'setBrightness'].includes(l.type));
 
@@ -575,7 +575,7 @@ test('wall settings: the endpoints send setEffects / setView / setBrightness and
   const invalid = [
     ['/api/effects', {}],
     ['/api/effects', { overlay: 'confetti' }],
-    ['/api/effects', { transition: 'slide' }],
+    ['/api/effects', { transition: 'spin' }],
     ['/api/effects', { drift: 'on' }],
     ['/api/effects', { drift: true, url: 'http://evil.example/x' }],
     ['/api/effects', { type: 'setImage' }],

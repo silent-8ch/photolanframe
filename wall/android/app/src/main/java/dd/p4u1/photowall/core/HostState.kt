@@ -26,6 +26,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     private var screen = ScreenState()
     private var cameras = false
     private var chimes = ChimeSettings()
+    private var info = InfoState()
 
     data class StoredImage(
         val rev: Long, val width: Int, val height: Int, val url: String,
@@ -45,6 +46,41 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
     @Synchronized fun screen(): ScreenState = screen
     @Synchronized fun cameras(): Boolean = cameras
     @Synchronized fun chimes(): ChimeSettings = chimes
+
+    /** The info pages' settings and statuses, including the stored key. */
+    @Synchronized fun info(): InfoState = info
+
+    /**
+     * `setInfo`: [next] must already be patched and clamped. What was fetched for another place, map or
+     * key no longer counts, so its status goes back to `waiting`.
+     */
+    @Synchronized
+    fun setInfo(next: InfoState): Boolean {
+        var n = next
+        if (InfoMath.weatherSource(info, n)) n = n.copy(weather = InfoMath.OFF)
+        if (InfoMath.trafficSource(info, n)) n = n.copy(traffic = InfoMath.OFF)
+        n = InfoMath.settle(n)
+        if (n == info) return false
+        info = n
+        rev++
+        return true
+    }
+
+    /** The desktop host's report of what it has to show; ignored for a page that is `off`. */
+    @Synchronized
+    fun setInfoStatus(weather: String, traffic: String): Boolean {
+        if (!InfoMath.isStatus(weather) || !InfoMath.isStatus(traffic)) return false
+        val n = InfoMath.settle(
+            info.copy(
+                weather = if (info.weather == InfoMath.OFF) InfoMath.OFF else weather,
+                traffic = if (info.traffic == InfoMath.OFF) InfoMath.OFF else traffic
+            )
+        )
+        if (n == info) return false
+        info = n
+        rev++
+        return true
+    }
 
     /** `setChimes`: the valid fields of [p] (volume already clamped). */
     @Synchronized
@@ -434,6 +470,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
         o.put("screen", ScreenMath.toJson(screen.copy(active = false))) // sharing never resumes by itself
         o.put("cameras", cameras)
         o.put("chimes", Chimes.settingsToJson(chimes))
+        o.put("info", InfoMath.toPersistJson(info)) // with the key, without the statuses
         return o.toString()
     }
 
@@ -477,6 +514,7 @@ class HostState(private val clock: () -> Long = { System.currentTimeMillis() }) 
                     .let { ScreenMath.clamp(it, emptyList()).copy(active = false) }
                 s.cameras = o.opt("cameras") == true
                 s.chimes = Chimes.decodeSettings(o.optJSONObject("chimes"))
+                s.info = InfoMath.restore(o.optJSONObject("info"))
                 if (s.effects.ball) {
                     val b = s.bounds()
                     s.ball = s.restingBall(b?.centerX ?: 0.0, b?.centerY ?: 0.0, s.ballScreens(), clock().toDouble())

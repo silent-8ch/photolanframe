@@ -9,7 +9,7 @@ const { HostLink, buildImageUrl, normalizeAddress, CONTROL_PORT } = require('./h
 const { createDiscovery } = require('./discovery');
 const { createHandler, MAX_UPLOAD_BYTES, MAX_VIDEO_BYTES } = require('./http');
 const { Giphy, RATINGS, isGiphyId, isGiphyKey } = require('./giphy');
-const { readAudioState, readChimes, readDevices, readScreenState, readWallState, setCameras, wallAspect, TRANSITIONS, OVERLAYS, BRIGHTNESS } = require('./wall');
+const { readAudioState, readChimes, readDevices, readInfoState, readScreenState, readWallState, setCameras, wallAspect, TRANSITIONS, OVERLAYS, BRIGHTNESS } = require('./wall');
 const net = require('node:net');
 
 const SERVER_DIR = path.resolve(__dirname, '..');
@@ -17,7 +17,11 @@ const DEFAULT_PORT = 47900;
 const CONFIRM_TIMEOUT_MS = 45000; // host download timeout is 30 s
 const RETRY_AFTER_ERROR_MS = 5000;
 const VIDEO_CONFIRM_TIMEOUT_MS = 10 * 60 * 1000; // the host copies and probes the whole file
-const VIDEO_PAD_MS = 2000; // a video is kept for its length plus this
+const VIDEO_PAD_MS = 2000; // a video on a host that does not say when it started is kept for its length plus this
+const HOST_LEAD_MS = 2000; // the host starts the change to a new picture this long after accepting it
+const TRANSITION_MS = 1500; // how long the host's transitions take
+const PREPARE_MS = 1000; // how long the host needs to take in a picture, until it has been measured
+const MAX_PREPARE_MS = 30000;
 const LOOP_FALLBACK_MS = 2000; // how long a looping seekVideo may go unanswered
 const STATE_WAIT_MS = 3000; // how long to wait for the answer to getState
 const SOURCES = ['folder', 'giphy', 'both'];
@@ -35,6 +39,21 @@ function giphyIdOf(key) {
   return isGiphyId(id) ? id : null;
 }
 
+const DEFAULT_VIEW = Object.freeze({ zoom: 1, cx: 0.5, cy: 0.5 });
+const VIEW_SAVE_MS = 500; // a pinch sends many views; the file is written once it rests
+
+/** `{zoom, cx, cy}` within the protocol's ranges, or null. */
+function cleanView(v) {
+  if (!v || typeof v !== 'object') return null;
+  const ok = (n, min, max) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max;
+  if (!ok(v.zoom, 1, 8) || !ok(v.cx, 0, 1) || !ok(v.cy, 0, 1)) return null;
+  return { zoom: v.zoom, cx: v.cx, cy: v.cy };
+}
+
+function sameView(a, b) {
+  return Math.abs(a.zoom - b.zoom) < 1e-6 && Math.abs(a.cx - b.cx) < 1e-6 && Math.abs(a.cy - b.cy) < 1e-6;
+}
+
 function loadSettings(file) {
   try {
     const o = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -49,6 +68,14 @@ function loadSettings(file) {
     if (typeof o.giphyQuery === 'string') s.giphyQuery = o.giphyQuery.slice(0, 100);
     if (RATINGS.includes(o.giphyRating)) s.giphyRating = o.giphyRating;
     if (isGiphyKey(o.giphyKey)) s.giphyKey = o.giphyKey;
+    if (o.views && typeof o.views === 'object' && !Array.isArray(o.views)) {
+      const views = {};
+      for (const [name, v] of Object.entries(o.views)) {
+        const view = cleanView(v);
+        if (view && !sameView(view, DEFAULT_VIEW)) views[name] = view;
+      }
+      if (Object.keys(views).length) s.views = views;
+    }
     return s;
   } catch {
     return {};
@@ -141,6 +168,7 @@ function createApp(opts = {}) {
   let wall = null; // wall-wide settings of the last `state`, null when unknown
   let hostClockOffset = 0; // host clock minus ours, from its pongs (0 until known)
   let sharing = { screen: null, displays: null }; // the host's screen sharing; nulls when it has none
+  let infoPages = null; // the host's info pages (never the API key); null when not connected or it has none
   let aspect = null; // width / height of the wall
   let imagePort = null; // the host's image port, once a state has named it
   let devices = [];
@@ -159,8 +187,14 @@ function createApp(opts = {}) {
   let retryTimer = null;
   let lastError = null; // { message, at, picture }
   let lastSaved = null;
+  // The view (zoom and position) each folder picture was left at, by file name.
+  const views = new Map(Object.entries(saved.views || {}));
+  let viewFor = null; // URL of the picture the wall's view belongs to
+  let viewWait = null; // the view sent for that picture, until the host reports it
+  let viewTimer = null;
   let emptyLogged = false;
   const videoPadMs = opts.videoPadMs ?? VIDEO_PAD_MS;
+  let prepareMs = PREPARE_MS; // what the host last needed between setImage and accepting the picture
   const failedVideos = new Set(); // videos the host refused since the last picture it accepted
   let resumeGiphy = giphyIdOf(saved.current) ? saved.current : null;
 
@@ -275,6 +309,42 @@ function createApp(opts = {}) {
     });
   }
 
+  /**
+   * Every folder picture keeps the view it was left at. When the host starts
+   * showing the current picture its remembered view is sent (the default for a
+   * picture without one); a view the host reports after that is remembered.
+   */
+  function syncView() {
+    const view = wall && cleanView(wall.view);
+    if (!view || !hostImage) return;
+    const key = slideshow.current;
+    const url = wantedUrl();
+    if (!url || hostImage.url !== url) return;
+    const mine = giphyIdOf(key) ? null : key;
+    if (viewFor !== url) {
+      viewFor = url;
+      const want = (mine && views.get(mine)) || DEFAULT_VIEW;
+      viewWait = null;
+      if (!sameView(view, want) && link.send({ type: 'setView', zoom: want.zoom, cx: want.cx, cy: want.cy })) viewWait = want;
+      return;
+    }
+    if (viewWait) {
+      if (sameView(view, viewWait)) viewWait = null;
+      return;
+    }
+    if (!mine || !library.get(mine)) return;
+    const old = views.get(mine) || DEFAULT_VIEW;
+    if (sameView(old, view)) return;
+    if (sameView(view, DEFAULT_VIEW)) views.delete(mine);
+    else views.set(mine, view);
+    if (viewTimer === null) {
+      viewTimer = timers.setTimeout(() => {
+        viewTimer = null;
+        persist();
+      }, VIEW_SAVE_MS);
+    }
+  }
+
   /** Tells the host to show the current picture, unless it already does. */
   function push({ retried = false, force = false } = {}) {
     const key = slideshow.current;
@@ -293,7 +363,7 @@ function createApp(opts = {}) {
     clearRetry();
     if (!link.send({ type: 'setImage', url })) return false;
     const entry = library.get(key);
-    const mine = { url, key, video: !!(entry && entry.video), name: titleOf(key), retried, timer: null };
+    const mine = { url, key, video: !!(entry && entry.video), name: titleOf(key), retried, timer: null, sentAt: hostNow() };
     mine.timer = timers.setTimeout(() => {
       mine.timer = null;
       if (pending !== mine) return;
@@ -319,12 +389,15 @@ function createApp(opts = {}) {
       audio = readAudioState(msg);
       chimes = readChimes(msg);
       sharing = readScreenState(msg);
+      infoPages = readInfoState(msg);
       aspect = wallAspect(msg.devices);
       devices = readDevices(msg);
       if (img && typeof img === 'object' && Number.isInteger(img.port) && img.port > 0 && img.port < 65536) imagePort = img.port;
       // The slideshow leaves the wall alone while a screen is shared.
       slideshow.suspend(!!(sharing.screen && sharing.screen.active));
       if (pending && hostImage && hostImage.url === pending.url) {
+        // image.at is HOST_LEAD_MS after the host accepted the picture: the rest of the wait was its work
+        if (hostImage.at) prepareMs = Math.min(MAX_PREPARE_MS, Math.max(0, hostImage.at - HOST_LEAD_MS - pending.sentAt));
         clearPending();
         // The error of a skipped video stays up; anything else is over now.
         if (!(lastError && lastError.video)) lastError = null;
@@ -339,6 +412,7 @@ function createApp(opts = {}) {
       loopWaiting = false;
       holdVideo(true);
       scheduleLoop();
+      syncView();
       if (awaitingState) {
         // The answer to getState (or any state): now we know what is showing.
         awaitingState = false;
@@ -396,6 +470,7 @@ function createApp(opts = {}) {
     chimes = null;
     hostClockOffset = 0;
     sharing = { screen: null, displays: null };
+    infoPages = null;
     slideshow.suspend(false);
     clearLoop();
     loopWaiting = false;
@@ -424,6 +499,7 @@ function createApp(opts = {}) {
     chimes = null;
     hostClockOffset = 0;
     sharing = { screen: null, displays: null };
+    infoPages = null;
     slideshow.suspend(false);
     clearLoop();
     loopWaiting = false;
@@ -452,12 +528,24 @@ function createApp(opts = {}) {
       const remaining = hostImage.at
         ? hostImage.at + hostImage.durationMs - hostNow()
         : videoSeenAt + hostImage.durationMs - now(); // an older host: from when it appeared
-      slideshow.setHold(Math.max(1, Math.round(remaining) + videoPadMs));
+      slideshow.setHold(Math.max(1, Math.round(remaining) + (hostImage.at ? videoEndPad() : videoPadMs)));
       return;
     }
     if (slideshow.holdMs !== null) return; // already timed; do not restart on every re-scan
     if (!(entry.durationMs > 0)) return;
     slideshow.setHold(Math.round(entry.durationMs) + videoPadMs);
+  }
+
+  /**
+   * How long after a video's end the next picture is asked for: negative, so
+   * that the host has it ready and its transition runs over the video's last
+   * moments (or, with no transition, cuts right at the end) instead of
+   * leaving the last frame standing.
+   */
+  function videoEndPad() {
+    if (opts.videoPadMs !== undefined) return videoPadMs;
+    const overlap = wall && wall.effects && wall.effects.transition === 'none' ? 0 : TRANSITION_MS;
+    return -(HOST_LEAD_MS + prepareMs + overlap);
   }
 
   function hostNow() {
@@ -583,6 +671,7 @@ function createApp(opts = {}) {
     if (!entry) return false;
     fs.unlinkSync(entry.source);
     rescan();
+    if (views.delete(name)) persist();
     return true;
   }
 
@@ -624,6 +713,7 @@ function createApp(opts = {}) {
     if (feed.giphyRating !== 'g') settings.giphyRating = feed.giphyRating;
     if (feed.giphyKey) settings.giphyKey = feed.giphyKey;
     if (slideshow.cameras) settings.cameras = true;
+    if (views.size) settings.views = Object.fromEntries(views);
     const text = JSON.stringify(settings);
     if (text === lastSaved) return;
     try {
@@ -703,6 +793,8 @@ function createApp(opts = {}) {
       screen: sharing.screen,
       displays: sharing.displays,
       sharing: !!(sharing.screen && sharing.screen.active),
+      // The info pages (desktop host only): null when not connected or the host has none. Never the API key.
+      info: infoPages,
       wallAspect: aspect,
       // Per-device stats as the host last reported them (ages are relative to hostNow).
       devices,
@@ -748,6 +840,7 @@ function createApp(opts = {}) {
     deletePicture,
     settleUpload,
     wallSend,
+    hasInfo: () => !link.connected || infoPages !== null,
     deviceSend,
     seek,
     screenshot,
@@ -855,6 +948,11 @@ function createApp(opts = {}) {
     clearRetry();
     clearStateTimer();
     clearLoop();
+    if (viewTimer !== null) {
+      timers.clearTimeout(viewTimer);
+      viewTimer = null;
+      persist();
+    }
     if (statsTimer) clearInterval(statsTimer);
     statsTimer = null;
     if (watcher) watcher.close();

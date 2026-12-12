@@ -1124,6 +1124,58 @@ class HostServerIntegrationTest {
         assertNotNull(statsOf(c.await("state") { it.getDouble("brightness") == 0.5 }, "ipad"))
     }
 
+    @Test fun addressesComeFromABridgeOnThisMachineAndRideAlongWithStats() {
+        server.stop()
+        server = HostServer(hostDir, processor, 0, 0, macLookup = { ip -> if (ip == "192.168.1.18") "B8:FF:61:55:72:21" else "junk" })
+        server.start()
+        // a socket from this machine says nothing about where the device is
+        val plain = raw()
+        plain.hello("local")
+        plain.await("state")
+        assertNull(server.snapshot(withStats = true).net["local"])
+
+        val c = raw()
+        c.send("{\"type\":\"via\",\"addr\":\"192.168.1.999\"}") // not an address
+        c.send(Protocol.via("192.168.1.18"))
+        c.hello("ipad")
+        c.await("state")
+        val other = raw()
+        other.send(Protocol.via("192.168.1.8"))
+        other.hello("phone")
+        other.await("state")
+        val net = server.snapshot(withStats = true).net
+        assertEquals(NetAddr("192.168.1.18", "b8:ff:61:55:72:21"), net["ipad"])
+        assertEquals(NetAddr("192.168.1.8", null), net["phone"]) // a lookup that is no address shows nothing
+        assertTrue("plain snapshots skip addresses", server.snapshot().net.isEmpty())
+
+        val w = raw()
+        w.send(Protocol.getState())
+        val arr = w.await("state").getJSONArray("devices")
+        val byId = (0 until arr.length()).map { arr.getJSONObject(it) }.associateBy { it.getString("id") }
+        assertEquals("192.168.1.18", byId["ipad"]!!.getString("ip"))
+        assertEquals("b8:ff:61:55:72:21", byId["ipad"]!!.getString("mac"))
+        assertEquals("192.168.1.8", byId["phone"]!!.getString("ip"))
+        assertFalse(byId["phone"]!!.has("mac"))
+        assertFalse(byId["local"]!!.has("ip"))
+
+        c.close()
+        waitFor("offline") { server.snapshot().device("ipad")?.online == false }
+        assertNotNull("the address outlives the socket", server.snapshot(withStats = true).net["ipad"])
+        w.send(Protocol.forget("ipad"))
+        waitFor("forgotten") { server.snapshot().device("ipad") == null }
+        assertNull(server.snapshot(withStats = true).net["ipad"])
+    }
+
+    @Test fun addressesMustBeIpv4OfAnotherMachineAndHardwareAddressesAreTidied() {
+        assertEquals("192.168.1.18", NetAddr.lan("192.168.1.18"))
+        for (bad in listOf(null, "", "127.0.0.1", "0.0.0.0", "1.2.3", "1.2.3.4.5", "256.1.1.1", "a.b.c.d", "1.2.3.", "fe80::1", "1.2.3.4444"))
+            assertNull(bad, NetAddr.lan(bad))
+        assertEquals("5c:0a:5b:49:93:19", NetAddr.mac("5C:A:5b:49:93:19"))
+        assertEquals("b8:ff:61:55:72:21", NetAddr.mac("b8-ff-61-55-72-21"))
+        for (bad in listOf(null, "", "(incomplete)", "1:2:3:4:5", "1:2:3:4:5:6:7", "gg:00:00:00:00:00", "123:0:0:0:0:0", "ff:ff:ff:ff:ff:ff", "0:0:0:0:0:0"))
+            assertNull(bad, NetAddr.mac(bad))
+    }
+
     @Test fun deviceStatsBeforeHelloAreIgnoredAndForgetDropsThem() {
         val anon = raw()
         anon.send("{\"type\":\"deviceStats\",\"battery\":0.5}")

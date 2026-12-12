@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.SurfaceView
@@ -23,6 +25,7 @@ import dd.p4u1.photowall.core.CameraTurn
 import dd.p4u1.photowall.core.EffectsPatch
 import dd.p4u1.photowall.core.Fx
 import dd.p4u1.photowall.core.Mode
+import dd.p4u1.photowall.core.Orientation
 import dd.p4u1.photowall.core.ViewState
 import dd.p4u1.photowall.core.Protocol
 import dd.p4u1.photowall.core.Vec3
@@ -36,6 +39,13 @@ class MainActivity : Activity(), WallView.Host {
     private lateinit var tilt: GravitySensor
     private val gravity: () -> Vec3? = { tilt.gravity() }
     private var foreground = false
+    private val main = Handler(Looper.getMainLooper())
+    /** This phone ignores a request for reverse portrait (found out once, then remembered). */
+    private var upsideDownRefused = false
+    /** Degrees the content is turned inside the forced orientation (0 or 180). */
+    private var contentTurn = 0
+    private val checkUpsideDown = Runnable { checkUpsideDown() }
+    private var checkPending = false
     private val changed: () -> Unit = {
         updateCamera()
         applyRotation()
@@ -49,6 +59,7 @@ class MainActivity : Activity(), WallView.Host {
         ctl = (application as PhotoWallApp).controller
         tilt = GravitySensor(this)
         ctl.senseGravity = gravity
+        upsideDownRefused = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_NO_UPSIDE_DOWN, false)
         applyRotation() // the remembered rotation, before any layout and before we are connected
         setupWindow()
         showCurrent()
@@ -97,6 +108,7 @@ class MainActivity : Activity(), WallView.Host {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(checkUpsideDown)
         dropCamera()
         tilt.stop()
         if (ctl.senseGravity === gravity) ctl.senseGravity = null
@@ -120,11 +132,13 @@ class MainActivity : Activity(), WallView.Host {
         tilt.start()
         updateStream()
         updateCamera()
+        scheduleUpsideDownCheck()
     }
 
     override fun onPause() {
         ctl.setActive(false)
         foreground = false
+        scheduleUpsideDownCheck()
         tilt.stop()
         updateStream()
         updateCamera()
@@ -160,6 +174,7 @@ class MainActivity : Activity(), WallView.Host {
             }
             stream?.shutdown()
             stream = player
+            player.setTurn(contentTurn)
             ctl.streamPlayer = player
             video.holder.addCallback(player)
             val root = FrameLayout(this)
@@ -178,6 +193,7 @@ class MainActivity : Activity(), WallView.Host {
             ctl.start()
         }
         updateCamera()
+        applyContentTurn()
         applyImmersive()
         applyBrightness()
     }
@@ -231,13 +247,55 @@ class MainActivity : Activity(), WallView.Host {
      */
     @SuppressLint("SourceLockedOrientationActivity") // locking is the feature: the phone is mounted on a wall
     private fun applyRotation() {
-        val wanted = when (ctl.rotation) {
+        val plan = Orientation.plan(ctl.rotation, upsideDownRefused)
+        val wanted = when (plan.orientation) {
             90 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
             180 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
             270 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         if (requestedOrientation != wanted) requestedOrientation = wanted
+        if (plan.contentTurn != contentTurn) {
+            contentTurn = plan.contentTurn
+            applyContentTurn()
+        }
+        scheduleUpsideDownCheck()
+    }
+
+    /**
+     * Where the OS refuses the wanted orientation the content makes up the difference (PROTOCOL.md,
+     * "Rotation"): the views are turned as one, the video surface by its decoder, and gravity with them.
+     */
+    private fun applyContentTurn() {
+        findViewById<View>(android.R.id.content)?.rotation = contentTurn.toFloat()
+        dialog?.window?.decorView?.rotation = contentTurn.toFloat()
+        tilt.contentTurn = contentTurn
+        stream?.setTurn(contentTurn)
+    }
+
+    /** Reverse portrait was asked for: look once the display has had time to turn. */
+    private fun scheduleUpsideDownCheck() {
+        val wanted = foreground && !upsideDownRefused && ctl.rotation == 180
+        if (wanted == checkPending) return // state changes arrive constantly: never push a pending look back
+        checkPending = wanted
+        if (wanted) main.postDelayed(checkUpsideDown, UPSIDE_DOWN_SETTLE_MS) else main.removeCallbacks(checkUpsideDown)
+    }
+
+    @Suppress("DEPRECATION") // defaultDisplay: the only way to read the rotation on API 19-29
+    private fun checkUpsideDown() {
+        checkPending = false
+        if (!foreground || isFinishing || upsideDownRefused || ctl.rotation != 180) return
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT) return
+        val decor = window.decorView
+        val turned = try {
+            windowManager.defaultDisplay.rotation
+        } catch (e: Exception) {
+            return
+        }
+        if (!Orientation.refusesUpsideDown(ctl.rotation, turned, decor.width, decor.height)) return
+        upsideDownRefused = true
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NO_UPSIDE_DOWN, true).apply()
+        applyRotation()
     }
 
     /** state.brightness. */
@@ -272,6 +330,7 @@ class MainActivity : Activity(), WallView.Host {
         }
         dialog = d
         d.show()
+        d.window?.decorView?.rotation = contentTurn.toFloat()
     }
 
     /** Older Android versions leave the soft keyboard up after a dialog with a text field closes. */
@@ -398,5 +457,7 @@ class MainActivity : Activity(), WallView.Host {
         private const val REQUEST_CAMERA = 1
         private const val PREFS = "photowall"
         private const val KEY_CAMERA_ASKED = "cameraAsked"
+        private const val KEY_NO_UPSIDE_DOWN = "noUpsideDown"
+        private const val UPSIDE_DOWN_SETTLE_MS = 1500L
     }
 }

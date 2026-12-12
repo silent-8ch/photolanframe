@@ -71,6 +71,70 @@ class WebFrameTest {
         assertNull(WebFrameProtocol.navDir(q()))
     }
 
+    @Test fun navFollowsHowTheDeviceIsMounted() {
+        fun nav(rotation: Int, axis: String?, dir: Int) =
+            WebFrameProtocol.navDir(if (axis == null) q("dir" to "$dir") else q("dir" to "$dir", "axis" to axis), rotation)
+        // upright: a swipe toward the page's left is "next"; an older page sends no axis
+        assertEquals(1, nav(0, "x", 1)); assertEquals(-1, nav(0, "x", -1)); assertEquals(1, nav(0, null, 1))
+        assertNull(nav(0, "y", 1))
+        // upside down: the viewer's left is the page's right
+        assertEquals(-1, nav(180, "x", 1)); assertEquals(1, nav(180, "x", -1)); assertEquals(-1, nav(180, null, 1))
+        assertNull(nav(180, "y", 1))
+        // top edge to the viewer's right: the viewer's left is the page's bottom
+        assertEquals(1, nav(90, "y", -1)); assertEquals(-1, nav(90, "y", 1)); assertNull(nav(90, "x", 1))
+        // top edge to the viewer's left: the viewer's left is the page's top
+        assertEquals(1, nav(270, "y", 1)); assertEquals(-1, nav(270, "y", -1)); assertNull(nav(270, "x", 1))
+        assertNull(WebFrameProtocol.navDir(q("dir" to "2", "axis" to "x"), 0))
+    }
+
+    @Test fun helloIsForTheScreenAsMounted() {
+        val h = WebFrameProtocol.hello(good)!!
+        assertEquals(h, WebFrameProtocol.mounted(h, 0))
+        assertEquals(h, WebFrameProtocol.mounted(h, 180))
+        for (r in listOf(90, 270)) {
+            val m = WebFrameProtocol.mounted(h, r)
+            assertEquals(748, m.widthPx); assertEquals(1024, m.heightPx)
+            assertEquals(143.9, m.widthMm, 0.0); assertEquals(197.0, m.heightMm, 0.0)
+            assertEquals(h.id, m.id)
+        }
+    }
+
+    @Test fun framesAreTurnedBackIntoTheBrowsersAxes() {
+        // 3 x 2, upright for the viewer: top row 1 2 3, bottom row 4 5 6
+        val img = java.awt.image.BufferedImage(3, 2, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (i in 0 until 6) img.setRGB(i % 3, i / 3, i + 1)
+        fun rows(b: java.awt.image.BufferedImage) =
+            (0 until b.height).map { y -> (0 until b.width).map { x -> b.getRGB(x, y) and 0xffffff } }
+        assertTrue(WebFrameImages.turned(img, 0) === img)
+        assertTrue(WebFrameImages.turned(img, 45) === img)
+        assertEquals(listOf(listOf(6, 5, 4), listOf(3, 2, 1)), rows(WebFrameImages.turned(img, 180)))
+        // device turned clockwise: its browser shows the picture turned counter-clockwise
+        assertEquals(listOf(listOf(3, 6), listOf(2, 5), listOf(1, 4)), rows(WebFrameImages.turned(img, 90)))
+        assertEquals(listOf(listOf(4, 1), listOf(5, 2), listOf(6, 3)), rows(WebFrameImages.turned(img, 270)))
+        // turning by 90 then 270 gives the picture back
+        assertEquals(rows(img), rows(WebFrameImages.turned(WebFrameImages.turned(img, 90), 270)))
+    }
+
+    @Test fun pageLetsGoOfOldFramesAndStartsOverWhenFramesStop() {
+        val p = WebFrameProtocol.page
+        // the hidden image is given a blank so the browser frees the frame it held
+        assertTrue(p.contains("front.src = BLANK"))
+        assertTrue(p.contains("BLANK = '${WebFrameProtocol.BLANK}'"))
+        assertTrue(WebFrameProtocol.BLANK.startsWith("data:image/gif;base64,"))
+        val gif = java.util.Base64.getDecoder().decode(WebFrameProtocol.BLANK.substringAfter(","))
+        val img = javax.imageio.ImageIO.read(gif.inputStream())
+        assertEquals(1, img.width)
+        assertEquals(1, img.height)
+        // the blank's own load must not be taken for a frame
+        assertTrue(p.contains("back.naturalWidth > 1"))
+        // no frame for STALL_MS: the request is abandoned and the page reloads once the host answers
+        assertTrue(p.contains("STALL_MS = ${WebFrameProtocol.STALL_MS}"))
+        assertTrue(p.contains("REQUEST_MS = ${WebFrameProtocol.REQUEST_MS}"))
+        assertTrue(p.contains("if (stalled) { window.location.reload(); return; }"))
+        assertTrue(WebFrameProtocol.REQUEST_MS < WebFrameProtocol.STALL_MS)
+        assertTrue(WebFrameProtocol.STALL_MS > WebFrameProtocol.IDLE_MS)
+    }
+
     @Test fun pageIsPlainEs3ForIos5() {
         val p = WebFrameProtocol.page
         assertTrue(p.startsWith("<!DOCTYPE html>"))
@@ -100,7 +164,7 @@ class WebFrameTest {
         scene.server = h
         h.start()
         host = h
-        val w = WebFrameServer(scene, h.controlPort, 0) { now.get() }
+        val w = WebFrameServer(scene, h.controlPort, 0, clock = { now.get() })
         w.start()
         web = w
         return w.boundPort

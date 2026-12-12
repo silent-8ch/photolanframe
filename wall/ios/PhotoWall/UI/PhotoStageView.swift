@@ -149,10 +149,6 @@ final class PhotoStageView: UIView {
         oldLayer.isHidden = true
         newContainer.isHidden = true
         newContainer.masksToBounds = true
-        // Each picture is "the picture plus its black surround" (PROTOCOL.md, Motion v3): the
-        // incoming one brings its own black, so a fade dims the old picture where the new one
-        // does not cover it and a wipe leaves only the new picture on black behind the edge.
-        newContainer.backgroundColor = UIColor.black.cgColor
         layer.addSublayer(oldLayer)
         newContainer.addSublayer(newLayer)
         layer.addSublayer(newContainer)
@@ -463,8 +459,7 @@ final class PhotoStageView: UIView {
     }
 
     /// Sizes, anchors and rotates a picture layer: the picture point (cx, cy) sits at B's centre
-    /// (it may lie outside the picture, which is shrunk to fit B) and the layer turns about it,
-    /// so a frame costs one transform. False if it cannot be drawn.
+    /// and the layer turns about it, so a frame costs one transform. False if it cannot be drawn.
     private func place(_ layer: CALayer, picture: Picture, bounds: MMRect, view: WallView, wallTimeMs w: Double,
                        motionOn: Bool, map: WorldMapper) -> Bool {
         let motion = Motion.state(rev: picture.rev, at: picture.at, wallTimeMs: w, enabled: motionOn)
@@ -809,7 +804,7 @@ final class PhotoStageView: UIView {
             case .pinch(let fromX, let fromY, let toX, let toY, let scale):
                 guard let cur = current, let (_, placement) = mapper() else { break }
                 let base = now < localViewUntil ? localView : displayedView
-                // Anchor maths on the displayed placement: this picture's pose and the sway.
+                // Anchor maths on the displayed placement: this picture's pose, the sway and the cover factor.
                 let motion = Motion.state(rev: cur.rev, at: cur.at, wallTimeMs: w, enabled: effects.drift)
                 localView = Motion.pinch(view: base, motion: motion,
                                          bounds: placement.bounds, imageWidth: cur.width, imageHeight: cur.height,

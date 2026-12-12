@@ -145,22 +145,23 @@ test('/api/seek sends seekVideo; the advance time follows the new image.at', asy
   assert.equal(s.hostImage.kind, 'video');
   assert.equal(s.hostImage.durationMs, 60000);
   assert.ok(Math.abs(s.hostNow - (Date.now() + SKEW)) < 500, "status carries the host's clock");
-  // Ends at image.at + durationMs, then 2 s more: at is 2 s ahead, so ~64 s from now.
+  // Ends at image.at + durationMs (at is 2 s ahead); the next picture is asked for 3.5 s before that:
+  // the host's 2 s lead and the 1.5 s transition.
   const near = (actual, expected) => Math.abs(actual - expected) < 700;
-  assert.ok(near(s.nextAt - s.now, 2000 + 60000 + 2000), `first wait ${s.nextAt - s.now}`);
-  assert.ok(near(s.hostImage.at + s.hostImage.durationMs + 2000 - s.hostNow, s.nextAt - s.now), 'computed on the host clock');
+  assert.ok(near(s.nextAt - s.now, 2000 + 60000 - 3500), `first wait ${s.nextAt - s.now}`);
+  assert.ok(near(s.hostImage.at + s.hostImage.durationMs - 3500 - s.hostNow, s.nextAt - s.now), 'computed on the host clock');
 
-  // Forward to 50 s: about 10 s of video left (+ pad).
+  // Forward to 50 s: about 10 s of video left.
   let r = await c.post('/api/seek', { positionMs: 50000 });
   assert.equal(r.status, 200);
-  s = await c.until((st) => near(st.nextAt - st.now, 250 + 10000 + 2000) && st, 'advance moved earlier');
+  s = await c.until((st) => near(st.nextAt - st.now, 250 + 10000 - 3500) && st, 'advance moved earlier');
   assert.deepEqual(c.host.lines.filter((l) => l.type === 'seekVideo'), [{ type: 'seekVideo', positionMs: 50000 }]);
   assert.equal(s.current, 'clip.mp4');
   assert.equal(s.hostImage.rev, 2, 'same picture, no new revision');
 
   // Back to 5 s: the wait grows again.
   await c.post('/api/seek', { positionMs: 5000.4 });
-  s = await c.until((st) => near(st.nextAt - st.now, 250 + 55000 + 2000) && st, 'advance moved later');
+  s = await c.until((st) => near(st.nextAt - st.now, 250 + 55000 - 3500) && st, 'advance moved later');
   assert.equal(c.host.lines.filter((l) => l.type === 'seekVideo')[1].positionMs, 5000);
   assert.equal(c.host.setImages.length, 2, 'seeking never re-sends the picture');
 
@@ -178,7 +179,7 @@ test('/api/seek sends seekVideo; the advance time follows the new image.at', asy
   assert.equal((await c.status()).hostNow, null);
 });
 
-test('seeking to the end moves on right after the pad', async (t) => {
+test('seeking to the end moves on at once', async (t) => {
   const c = await videoSetup(t, { durationMs: 30000 });
   await c.showing('a.png');
   await c.post('/api/next');
@@ -187,7 +188,7 @@ test('seeking to the end moves on right after the pad', async (t) => {
   await c.post('/api/seek', { positionMs: 30000 });
   await c.showing('a.png');
   const took = Date.now() - started;
-  assert.ok(took >= 2000 && took < 4500, `advanced ${took} ms after seeking to the end`);
+  assert.ok(took < 2500, `advanced ${took} ms after seeking to the end`);
   const html = (await request(c.port, { path: '/' })).body.toString();
   for (const id of ['timeline', 'seek', 'seekBack', 'seekFwd', 'seekLabel']) assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(html.includes('/api/seek'));

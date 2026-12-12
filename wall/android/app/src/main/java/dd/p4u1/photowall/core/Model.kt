@@ -86,6 +86,8 @@ data class WallState(
     val displays: List<DisplayInfo>? = null,
     /** Host side only: per device id, what the device last reported and its stream numbers. Not decoded by frames. */
     val stats: Map<String, DeviceStats> = emptyMap(),
+    /** Host side only: per device id, where the device last connected from. Not decoded by frames. */
+    val net: Map<String, NetAddr> = emptyMap(),
     /** Host side: the wall's down direction from the devices' gravity, null when none reports it. */
     val tilt: Vec3? = null,
     /** A camera turn is on: frames show their own front camera (PROTOCOL.md, "Camera turn"); missing means false. */
@@ -93,9 +95,41 @@ data class WallState(
     /** Westminster Quarters (v5); missing means the defaults. */
     val chimes: ChimeSettings = ChimeSettings(),
     /** Non-null exactly when effects.clock is on (v6). */
-    val clock: ClockSegment? = null
+    val clock: ClockSegment? = null,
+    /** Present on the desktop host only: the info pages (v7). Never carries the key itself. */
+    val info: InfoState? = null
 ) {
     fun device(id: String): Device? = devices.firstOrNull { it.id == id }
+}
+
+/** A device's network address as the host saw it; [mac] is null when the host cannot look it up. */
+data class NetAddr(val ip: String, val mac: String? = null) {
+    companion object {
+        /** [s] when it is a dotted IPv4 address of another machine, else null (loopback says nothing). */
+        fun lan(s: String?): String? {
+            val parts = s?.split('.') ?: return null
+            if (parts.size != 4) return null
+            for (p in parts) {
+                if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' } || p.toInt() > 255) return null
+            }
+            if (parts[0] == "127" || parts[0] == "0") return null
+            return s
+        }
+
+        /** A hardware address as six two-digit lowercase hex pairs, or null when [s] is not one. */
+        fun mac(s: String?): String? {
+            val parts = s?.trim()?.split(':', '-') ?: return null
+            if (parts.size != 6) return null
+            val sb = StringBuilder()
+            for (p in parts) {
+                if (p.isEmpty() || p.length > 2 || !p.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                if (sb.isNotEmpty()) sb.append(':')
+                sb.append(p.lowercase().padStart(2, '0'))
+            }
+            val out = sb.toString()
+            return if (out == "00:00:00:00:00:00" || out == "ff:ff:ff:ff:ff:ff") null else out
+        }
+    }
 }
 
 data class Hello(

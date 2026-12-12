@@ -132,6 +132,56 @@ class EffectsTest {
 
     // ------------------------------------------------------------ transitions
 
+    @Test fun sweepsInEveryDirectionStartHiddenAndEndShown() {
+        // the forward sweep is the wipe
+        val b = RectD(10.0, 0.0, 200.0, 80.0)
+        for (p in listOf(0.0, 0.3, 1.0)) assertEquals(Transition.wipeEdge(p, b), Transition.sweepEdge(p, b.left, b.width, false), eps)
+        assertEquals(12.0, Transition.sweepFeather(80.0), eps)
+        for (reverse in listOf(false, true)) {
+            val f = Transition.sweepFeather(b.width)
+            val at0 = Transition.sweepEdge(0.0, b.left, b.width, reverse)
+            val at1 = Transition.sweepEdge(1.0, b.left, b.width, reverse)
+            for (x in listOf(b.left, b.centerX, b.right)) {
+                assertEquals(0.0, Transition.sweepAlpha(x, at0, f, reverse), eps)
+                assertEquals(1.0, Transition.sweepAlpha(x, at1, f, reverse), eps)
+            }
+            // half way, the side the edge came from is shown and the other is not
+            val mid = Transition.sweepEdge(0.5, b.left, b.width, reverse)
+            assertEquals(1.0, Transition.sweepAlpha(if (reverse) b.right else b.left, mid, f, reverse), eps)
+            assertEquals(0.0, Transition.sweepAlpha(if (reverse) b.left else b.right, mid, f, reverse), eps)
+        }
+    }
+
+    @Test fun circleSlideAndZoom() {
+        val b = RectD(0.0, 0.0, 300.0, 400.0) // half diagonal 250, F = 37.5
+        assertEquals(250.0, Transition.circleMax(b), eps)
+        assertEquals(37.5, Transition.circleFeather(b), eps)
+        assertEquals(-37.5, Transition.circleRadius(0.0, b), eps) // nothing shows, not even the centre
+        assertEquals(250.0, Transition.circleRadius(1.0, b), eps) // the corners are fully shown
+        assertEquals(0.0, Transition.ease(0.0), eps)
+        assertEquals(0.5, Transition.ease(0.5), eps)
+        assertEquals(1.0, Transition.ease(1.0), eps)
+        assertEquals(0.0, Transition.slideShift(0.0, b), eps)
+        assertEquals(300.0, Transition.slideShift(1.0, b), eps)
+        assertEquals(1.0, Transition.zoomOld(0.0), eps); assertEquals(1.35, Transition.zoomOld(1.0), eps)
+        assertEquals(1.15, Transition.zoomNew(0.0), eps); assertEquals(1.0, Transition.zoomNew(1.0), eps)
+    }
+
+    @Test fun randomPicksOneRealTransitionPerPicture() {
+        assertEquals(Fx.SLIDE, Transition.resolve(Fx.SLIDE, 5))
+        assertEquals(Fx.NONE, Transition.resolve(Fx.NONE, 5))
+        val picked = (1L..200L).map { Transition.resolve(Fx.RANDOM, it) }
+        assertEquals(picked, (1L..200L).map { Transition.resolve(Fx.RANDOM, it) }) // the same on every screen
+        assertEquals(Fx.RANDOM_POOL.toSet(), picked.toSet())
+        assertFalse(Fx.RANDOM in Fx.RANDOM_POOL || Fx.NONE in Fx.RANDOM_POOL)
+        assertTrue(Fx.TRANSITIONS.containsAll(Fx.RANDOM_POOL + Fx.RANDOM + Fx.NONE))
+        // every name survives the wire
+        for (t in Fx.TRANSITIONS) {
+            val o = Protocol.parse(Protocol.setEffects(EffectsPatch(transition = t)))!!
+            assertEquals(t, Protocol.decodeEffectsPatch(o).transition)
+        }
+    }
+
     @Test fun transitionProgressAndWipe() {
         assertEquals(0.0, Transition.progress(1000.0, 2000.0), eps)
         assertEquals(0.0, Transition.progress(2000.0, 2000.0), eps)

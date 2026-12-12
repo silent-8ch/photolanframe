@@ -303,6 +303,24 @@ test("a video is kept for the length the host reports, plus the pad, not for the
   assert.ok(after.nextAt - after.now > 2000);
 });
 
+test("the next picture is asked for before a video ends, so the change runs over its last moments", async (t) => {
+  // The host accepts a picture at once and starts it 2 s later; the video is 6 s long.
+  const c = await setup(t, { hostSetup: (h) => { h.videoDurationMs = 6000; h.reportClock = true; }, state: { interval: 30 } });
+  await c.showing('a.png');
+  await c.post('/api/next');
+  const s = await c.showing('clip.mp4');
+  const end = s.hostImage.at + 6000;
+  // asked for 2 s (the host's lead) + its measured work (about none here) + the 1.5 s transition before the end
+  const early = end - s.nextAt;
+  assert.ok(early >= 3400 && early < 4600, `asked for ${early} ms before the end`);
+  // With no transition the cut is at the very end: only the lead and the host's work.
+  await c.post('/api/effects', { transition: 'none' });
+  await waitFor(async () => (await c.status()).wall.effects.transition === 'none', { what: 'no transition' });
+  const cut = await c.status();
+  const earlyCut = end - cut.nextAt;
+  assert.ok(earlyCut >= 1900 && earlyCut < 3100, `asked for ${earlyCut} ms before the end`);
+});
+
 test('without a length from the host, ffprobe on this machine decides', async (t) => {
   const c = await setup(t, {
     appOptions: { videoPadMs: 100, probeDuration: async (f) => (f.endsWith('clip.mp4') ? 90000 : null) },
@@ -435,9 +453,9 @@ test('a host that ignores seekVideo is sent the same video again', async (t) => 
   await waitFor(() => c.host.setImages.length === 3, { what: 'second fallback' });
 });
 
-test('with another item to show, the video is not looped: the slideshow moves on 2 s after it ends', async (t) => {
+test('with another item to show, the video is not looped: the slideshow moves on 3.5 s before it ends', async (t) => {
   const c = await loopSetup(t, { others: ['z.png'] });
-  c.clock.advance(13999);
+  c.clock.advance(8499);
   await c.settle();
   assert.equal((await c.status()).current, 'clip.mp4');
   c.clock.advance(1);

@@ -54,6 +54,8 @@ object DesktopHost {
         }
         val screens = if (streaming) DesktopScreens(tools, dataDir.also { it.mkdirs() }) else null
         val scene = Scene(tools, screens)
+        // the info pages are drawn into the streams, so they need streaming too
+        val info = if (streaming) InfoPages(log = { println(it) }) else null
         val server = HostServer(
             dataDir, DesktopImageProcessor(), controlPort, imagePort, log = { println(it) },
             stream = if (streaming) StreamInfo(streamPort, StreamProtocol.FPS) else null,
@@ -61,9 +63,13 @@ object DesktopHost {
             videoHandler = if (streaming && tools.haveFfprobe) DesktopVideoHandler(tools) else null,
             audioControls = true,
             audioForcedOff = !audio,
-            screenSupport = screens
+            screenSupport = screens,
+            infoSupport = info,
+            macLookup = ArpTable()::mac
         )
         scene.server = server
+        scene.info = info
+        info?.bind(server)
         screens?.host = server
         var streamServer: StreamServer? = null
         var webServer: WebFrameServer? = null
@@ -73,8 +79,9 @@ object DesktopHost {
                 it.start()
                 server.streamNumbers = it::numbers
             }
+            info?.start()
             // the web frame shows what the host renders, so it needs streaming (ffmpeg) too
-            if (streaming && web) webServer = WebFrameServer(scene, server.controlPort, webPort).also { it.start() }
+            if (streaming && web) webServer = WebFrameServer(scene, server.controlPort, webPort, streamPort).also { it.start() }
         } catch (e: Exception) {
             System.err.println("Could not start the host (is another one running, or a port in use?): ${e.message}")
             exitProcess(1)
@@ -84,6 +91,7 @@ object DesktopHost {
             advert?.destroy()
             streamServer?.stop()
             webServer?.stop()
+            info?.close()
             scene.close()
             server.stop()
             killChildren()
@@ -97,6 +105,7 @@ object DesktopHost {
         println("  control port: ${server.controlPort}   image port: ${server.imagePort}   stream port: " +
             (if (streaming) "$streamPort (${StreamProtocol.FPS} fps)" else "off"))
         println("  web frame   : " + if (webServer != null) lanAddresses().joinToString("  ") { "http://$it:$webPort/" }.ifEmpty { "port $webPort" } else "off")
+        if (webServer != null) println("  PC frame    : " + lanAddresses().joinToString("  ") { "http://$it:$webPort${PcFrame.PATH}" }.ifEmpty { "port $webPort${PcFrame.PATH}" })
         println("  mDNS        : " + if (advert != null) "\"${Protocol.SERVICE_NAME}\" _photowall._tcp" else "not advertised")
         println("  state in    : $dataDir  (${snap.devices.size} devices, image ${snap.image?.rev ?: "none"})")
         println("Press Ctrl-C to stop.")

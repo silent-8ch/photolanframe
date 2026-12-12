@@ -6,6 +6,7 @@ import dd.p4u1.photowall.core.Fx
 import dd.p4u1.photowall.core.Geometry
 import dd.p4u1.photowall.core.HostServer
 import dd.p4u1.photowall.core.Mode
+import dd.p4u1.photowall.core.Transition
 import dd.p4u1.photowall.core.StreamInfo
 import dd.p4u1.photowall.core.StreamQuality
 import dd.p4u1.photowall.core.WallState
@@ -90,6 +91,65 @@ class StreamHostTest {
         val server = HostServer(tmp.newFolder(), DesktopImageProcessor(), 0, 0, stream = StreamInfo(47803, 60))
         scene.server = server
         return scene to server
+    }
+
+    private class Solid(info: dd.p4u1.photowall.core.ImageInfo, rgb: Int) : Pic(info) {
+        private val f = Frame(IntArray(64 * 64) { rgb }, 64, 64)
+        override fun frame(wallMs: Double): Frame = f
+    }
+
+    @Test fun everyTransitionGoesFromTheOldPictureToTheNewItsOwnWay() {
+        val red = 0xFF0000
+        val blue = 0x0000FF
+        val start = 1_796_155_079_788.0
+        val scene = Scene(Tools(audio = false))
+        val oldInfo = dd.p4u1.photowall.core.ImageInfo(1, 64, 64, 0, "http://x/1")
+        val newInfo = dd.p4u1.photowall.core.ImageInfo(2, 64, 64, 0, "http://x/2", start.toLong())
+        scene.place(Solid(newInfo, blue), Solid(oldInfo, red), start)
+        val dev = device("a", 0.0)
+        val r = DeviceRenderer(360, 640)
+        fun at(kind: String, ms: Double): (Int, Int) -> Int {
+            val state = WallState(1, Mode.PHOTO, 1.0, newInfo, listOf(dev), effects = Effects(false, kind, Fx.NONE, false, false), tzOffsetMin = 0)
+            r.render(scene, Scene.Shot(state, Geometry.worldBounds(state.devices)), dev, start + ms)
+            val px = r.pixels.copyOf()
+            return { x, y -> px[y * 360 + x] and 0xFFFFFF }
+        }
+        val spots = listOf(5 to 320, 354 to 320, 180 to 5, 180 to 634, 180 to 320, 5 to 5)
+        for (kind in Fx.TRANSITIONS) {
+            val before = at(kind, -1.0)
+            val after = at(kind, Fx.TRANSITION_MS + 1)
+            for ((x, y) in spots) {
+                assertEquals("$kind before, at $x,$y", red, before(x, y))
+                assertEquals("$kind after, at $x,$y", blue, after(x, y))
+            }
+        }
+        val half = Fx.TRANSITION_MS / 2
+        // the wipes: the side the edge came from is new, the far side still old
+        at(Fx.WIPE, half).let { assertEquals(blue, it(5, 320)); assertEquals(red, it(354, 320)) }
+        at(Fx.WIPE_LEFT, half).let { assertEquals(red, it(5, 320)); assertEquals(blue, it(354, 320)) }
+        at(Fx.WIPE_DOWN, half).let { assertEquals(blue, it(180, 5)); assertEquals(red, it(180, 634)) }
+        at(Fx.WIPE_UP, half).let { assertEquals(red, it(180, 5)); assertEquals(blue, it(180, 634)) }
+        // the circle has opened round the centre and not reached the corners
+        at(Fx.CIRCLE, half).let { assertEquals(blue, it(180, 320)); assertEquals(red, it(5, 5)); assertEquals(red, it(354, 634)) }
+        // half way through a slide the new picture has come in from the right as far as the middle
+        at(Fx.SLIDE, half).let { assertEquals(red, it(5, 320)); assertEquals(blue, it(354, 320)) }
+        // fade and zoom blend the two everywhere
+        for (kind in listOf(Fx.FADE, Fx.ZOOM)) {
+            val mid = at(kind, half)
+            for ((x, y) in spots) {
+                val c = mid(x, y)
+                assertTrue("$kind at $x,$y: ${Integer.toHexString(c)}", (c shr 16) in 100..155 && (c and 0xFF) in 100..155)
+            }
+        }
+        // no transition: the old picture until the start, the new one from it
+        assertEquals(red, at(Fx.NONE, -1.0)(180, 320))
+        assertEquals(blue, at(Fx.NONE, 0.0)(180, 320))
+        // random is one of the others, the same every time
+        val picked = Transition.resolve(Fx.RANDOM, newInfo.rev)
+        val a = at(Fx.RANDOM, half)
+        val b = at(picked, half)
+        for ((x, y) in spots) assertEquals(b(x, y), a(x, y))
+        r.dispose()
     }
 
     @Test fun rendererDrawsTheIdleAnimationAndOverlaysWithoutAHostPicture() {

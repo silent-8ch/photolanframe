@@ -66,6 +66,9 @@ object Protocol {
         .put("widthPx", h.widthPx).put("heightPx", h.heightPx)
         .put("widthMm", h.widthMm).put("heightMm", h.heightMm).toString()
 
+    /** `via`: a bridge on the host's own machine names the address of the browser it speaks for. */
+    fun via(addr: String): String = JSONObject().put("type", "via").put("addr", addr).toString()
+
     /** `ping`, optionally carrying the sender's monotonic clock in ms for clock sync. */
     fun ping(t: Long? = null): String =
         if (t == null) "{\"type\":\"ping\"}" else JSONObject().put("type", "ping").put("t", t).toString()
@@ -149,6 +152,10 @@ object Protocol {
         for (d in s.devices) {
             val dj = deviceToJson(d)
             s.stats[d.id]?.let { dj.put("stats", DeviceStatsCodec.toJson(it)) }
+            s.net[d.id]?.let { n ->
+                dj.put("ip", n.ip)
+                if (n.mac != null) dj.put("mac", n.mac)
+            }
             arr.put(dj)
         }
         o.put("devices", arr)
@@ -180,6 +187,7 @@ object Protocol {
         s.audio?.let { o.put("audio", audioToJson(it)) }
         s.screen?.let { o.put("screen", ScreenMath.toJson(it)) }
         s.displays?.let { o.put("displays", ScreenMath.displaysToJson(it)) }
+        s.info?.let { o.put("info", InfoMath.toJson(it)) }
         val tilt = s.tilt
         if (tilt != null) {
             o.put(
@@ -286,7 +294,8 @@ object Protocol {
             displays = ScreenMath.decodeDisplays(o.optJSONArray("displays")),
             cameras = o.opt("cameras") == true,
             chimes = Chimes.decodeSettings(o.optJSONObject("chimes")),
-            clock = decodeClock(o.optJSONObject("clock"))
+            clock = decodeClock(o.optJSONObject("clock")),
+            info = InfoMath.decode(o.optJSONObject("info"))
         )
     }
 

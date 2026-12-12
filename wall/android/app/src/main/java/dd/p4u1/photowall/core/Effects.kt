@@ -54,7 +54,16 @@ object Fx {
     const val RAIN = "rain"
     const val FIREFLIES = "fireflies"
     const val SWEEP = "sweep"
-    val TRANSITIONS = listOf(FADE, WIPE, NONE)
+    const val WIPE_LEFT = "wipe-left"
+    const val WIPE_DOWN = "wipe-down"
+    const val WIPE_UP = "wipe-up"
+    const val SLIDE = "slide"
+    const val ZOOM = "zoom"
+    const val CIRCLE = "circle"
+    const val RANDOM = "random"
+    val TRANSITIONS = listOf(FADE, WIPE, WIPE_LEFT, WIPE_DOWN, WIPE_UP, SLIDE, ZOOM, CIRCLE, RANDOM, NONE)
+    /** What `random` picks from: every transition that shows a change. */
+    val RANDOM_POOL = listOf(FADE, WIPE, WIPE_LEFT, WIPE_DOWN, WIPE_UP, SLIDE, ZOOM, CIRCLE)
     val OVERLAYS = listOf(NONE, SNOW, RAIN, FIREFLIES, SWEEP)
     const val ZOOM_MIN = 1.0
     const val ZOOM_MAX = 8.0
@@ -158,6 +167,49 @@ object Transition {
         if (f <= 0.0) return if (x <= xe) 1.0 else 0.0
         return Limits.clamp((xe - x) / f + 1.0, 0.0, 1.0)
     }
+
+    /** The transition a picture change uses: `random` picks one from the picture's `rev`, so every screen agrees. */
+    fun resolve(transition: String, rev: Long): String =
+        if (transition != Fx.RANDOM) transition
+        else Fx.RANDOM_POOL[(Hash.hash(rev.toInt(), 7919) * Fx.RANDOM_POOL.size).toInt().coerceIn(0, Fx.RANDOM_POOL.size - 1)]
+
+    /** Smooth start and stop for the transitions that move a picture. */
+    fun ease(p: Double): Double = p * p * (3.0 - 2.0 * p)
+
+    /**
+     * A soft edge sweeping along one axis of length [size] that starts at [start] (world mm):
+     * the feather F and the edge position for progress [p], going toward larger coordinates or,
+     * with [reverse], toward smaller ones.
+     */
+    fun sweepFeather(size: Double): Double = 0.15 * size
+
+    fun sweepEdge(p: Double, start: Double, size: Double, reverse: Boolean): Double {
+        val f = sweepFeather(size)
+        return if (reverse) start + size + f - p * (size + f) else start - f + p * (size + f)
+    }
+
+    /** Alpha of the new picture at coordinate [v] for an edge at [edge]. */
+    fun sweepAlpha(v: Double, edge: Double, f: Double, reverse: Boolean): Double =
+        if (reverse) wipeAlpha(edge, v, f) else wipeAlpha(v, edge, f)
+
+    /** `circle`: the new picture opens from the centre of B. The radius that reaches B's corners. */
+    fun circleMax(b: RectD): Double = kotlin.math.hypot(b.width, b.height) / 2.0
+
+    fun circleFeather(b: RectD): Double = 0.15 * circleMax(b)
+
+    /** The radius inside which the new picture is fully shown; its alpha falls to 0 over the feather beyond. */
+    fun circleRadius(p: Double, b: RectD): Double {
+        val f = circleFeather(b)
+        return -f + p * (circleMax(b) + f)
+    }
+
+    /** `slide`: how far (mm) both pictures have moved to the left; the new one starts one wall width to the right. */
+    fun slideShift(p: Double, b: RectD): Double = ease(p) * b.width
+
+    /** `zoom`: the old picture grows as it is faded out, the new one settles from slightly large. */
+    fun zoomOld(p: Double): Double = 1.0 + 0.35 * ease(p)
+
+    fun zoomNew(p: Double): Double = 1.0 + 0.15 * (1.0 - ease(p))
 }
 
 /** Up to eight live ripples, allocation-free after construction. Not thread-safe. */

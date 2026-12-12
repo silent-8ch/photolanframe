@@ -57,6 +57,12 @@ bounces around the wall over the screens and changes colour on each bounce; it n
 that supports it. Swiping left or right on a frame goes to the
 next or previous picture. Effects need a wall app that supports them.
 
+Every picture and video of the folder remembers its own view: zoom or move one
+(on a frame or from the page) and it comes back like that the next time it is
+shown. One that was never moved starts unzoomed and centred. The views are kept
+in `state.json` by file name and forgotten when the file is deleted; GIPHY
+pictures always start unzoomed.
+
 ## Camera turn
 
 With the *Cameras* switch on (next to *Shuffle*), the slideshow includes one
@@ -93,6 +99,25 @@ iOS frame that mutes or unmutes just that phone (`POST /api/device-chimes` with
 `{"id": "<device id>", "on": true|false}`, sent as `setDevice` with `chimes`; 404
 for an unknown id); each device in the status carries `chimes` (true unless the
 host says false).
+
+## Info pages
+
+The *Info pages* panel sets up the desktop host's info pages (PROTOCOL.md,
+"Info pages (v7, desktop host)"): every so often the wall shows a clock, the
+weather and a traffic map instead of the picture. `POST /api/info` takes any of
+`{"on": true|false, "everySec": 60–86400, "pageSec": 5–300, "mapEverySec": 60–86400, "lat": −90…90 or
+null, "lon": −180…180 or null, "zoom": 3–18, "key": "<Google Maps API key>"}`
+(whole numbers except `lat`/`lon`; `"key": ""` removes the stored key) and sends
+them to the host as `setInfo`; 400 for anything else, 503 while not connected.
+The *Clock*, *Weather* and *Traffic* buttons show that page on the wall right
+away for one page time, also while the info pages are off: `POST /api/info/show`
+with `{"page": "clock"|"weather"|"traffic"}`, sent as `showInfo` (400 for
+anything else, 409 when the host has no info pages, 503 while not connected).
+The key is only passed on: the feed does not store it, log it or repeat it in an
+error, and the host never sends it back. `GET /api/status` reports `info` as
+`{on, everySec, pageSec, mapEverySec, lat, lon, zoom, hasKey, weather, traffic}` (`weather`
+and `traffic` are `"off"`, `"waiting"`, `"ok"` or `"failed"`), or null while
+not connected or when the host has no info pages (a phone host).
 
 ## Options
 

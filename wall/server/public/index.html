@@ -131,6 +131,8 @@
   .skipped .item span { color: var(--muted); }
   details.panel > summary { cursor: pointer; list-style-position: inside; }
   details.panel #shareBody { display: flex; flex-direction: column; gap: 12px; }
+  details.panel #infoBody { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
+  #infoLat, #infoLon { width: 120px; }
   .shot { position: relative; align-self: flex-start; max-width: 100%; line-height: 0; background: #000; border-radius: 8px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; min-height: 60px; min-width: 120px; }
   .shot img { display: block; max-width: 100%; max-height: 60vh; pointer-events: none; }
   .region { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); cursor: move; }
@@ -316,7 +318,14 @@
           <label class="field">Transition
             <select id="fxTransition" data-fx="transition">
               <option value="fade">Fade</option>
-              <option value="wipe">Wipe</option>
+              <option value="wipe">Wipe right</option>
+              <option value="wipe-left">Wipe left</option>
+              <option value="wipe-down">Wipe down</option>
+              <option value="wipe-up">Wipe up</option>
+              <option value="slide">Slide</option>
+              <option value="zoom">Zoom</option>
+              <option value="circle">Circle</option>
+              <option value="random">Random</option>
               <option value="none">None</option>
             </select>
           </label>
@@ -339,7 +348,7 @@
     <summary><h2 style="display:inline">Devices</h2> <span class="note" id="devicesCount"></span></summary>
     <div style="overflow-x:auto">
       <table class="devices">
-        <thead><tr><th>Device</th><th>Battery</th><th>Temp</th><th>Thermal</th><th>Mode</th><th>Stream</th><th>Local fps</th><th>Uptime</th><th>Stats age</th><th>Chime</th></tr></thead>
+        <thead><tr><th>Device</th><th>IP address</th><th>Hardware address</th><th>Battery</th><th>Temp</th><th>Thermal</th><th>Mode</th><th>Stream</th><th>Local fps</th><th>Uptime</th><th>Stats age</th><th>Chime</th></tr></thead>
         <tbody id="devicesBody"></tbody>
       </table>
     </div>
@@ -377,6 +386,40 @@
       <div class="row">
         <button id="shareStart" type="button" class="primary">Start sharing</button>
         <button id="shareStop" type="button">Stop sharing</button>
+      </div>
+    </div>
+  </details>
+
+  <details class="panel" id="infoPanel" style="margin-top:12px">
+    <summary><h2 style="display:inline">Info pages</h2> <span class="note" id="infoState"></span></summary>
+    <div class="note">Every so often the wall shows a clock, the weather and a traffic map instead of the picture.</div>
+    <div class="note" id="infoNote" hidden></div>
+    <div id="infoBody">
+      <div class="row">
+        <label class="switch" title="Show the info pages on the wall"><input id="infoOn" type="checkbox"><i></i>Info pages</label>
+        <label class="field">Every <input id="infoEvery" type="number" min="1" max="1440" step="1" inputmode="numeric"> minutes</label>
+        <label class="field">Seconds per page <input id="infoPage" type="number" min="5" max="300" step="1" inputmode="numeric"></label>
+      </div>
+      <div class="row">
+        <label class="field">Latitude <input id="infoLat" type="number" min="-90" max="90" step="any" inputmode="decimal" placeholder="not set"></label>
+        <label class="field">Longitude <input id="infoLon" type="number" min="-180" max="180" step="any" inputmode="decimal" placeholder="not set"></label>
+        <label class="field">Map zoom <input id="infoZoom" type="number" min="3" max="18" step="1" inputmode="numeric"></label>
+        <label class="field" title="How old the traffic map may get before it is fetched again from Google">New map every <input id="infoMapEvery" type="number" min="1" max="1440" step="1" inputmode="numeric"> minutes</label>
+      </div>
+      <div class="row">
+        <label class="field">Google Maps API key
+          <input id="infoKey" type="password" autocomplete="off" spellcheck="false" maxlength="128" placeholder="for the traffic map">
+        </label>
+        <button id="infoKeyClear" type="button" class="small" hidden>Remove key</button>
+        <span class="note" id="infoKeyNote"></span>
+      </div>
+      <div class="row">
+        <button id="infoSave" type="button" class="primary">Save</button>
+        <span class="note">Show now:</span>
+        <button id="infoShowClock" type="button" class="small" title="Show the clock on the wall now">Clock</button>
+        <button id="infoShowWeather" type="button" class="small" title="Show the weather on the wall now">Weather</button>
+        <button id="infoShowTraffic" type="button" class="small" title="Show the traffic map on the wall now">Traffic</button>
+        <span class="note" id="infoStatus"></span>
       </div>
     </div>
   </details>
@@ -762,6 +805,7 @@
     renderSource();
     renderWall();
     renderShare();
+    renderInfo();
     renderDevices();
     renderChimes();
   }
@@ -969,6 +1013,8 @@
         row.appendChild(td);
       };
       cell((d.order ? d.order + '. ' : '') + (d.name || d.id) + (d.online ? '' : ' (offline)'));
+      cell(d.ip || '–');
+      cell(d.mac || '–');
       cell(s.battery === null || s.battery === undefined ? '–' : Math.round(s.battery * 100) + '%' + (s.charging ? ' ⚡' : ''));
       const t = s.tempC;
       cell(t === null || t === undefined ? '–' : t.toFixed(1) + ' °C', t >= 50 ? 'hot' : t >= 45 ? 'warm' : '');
@@ -1001,6 +1047,91 @@
       body.appendChild(row);
     }
   }
+
+
+  // ---- info pages (state.info): a clock, the weather and a traffic map, drawn by the Mac host
+  const INFO_INPUTS = ['infoEvery', 'infoPage', 'infoLat', 'infoLon', 'infoZoom', 'infoMapEvery'];
+  const infoDirty = new Set(); // fields the user changed and has not saved yet
+  const infoWords = (what, state) => what + ': ' + ({
+    off: what === 'Traffic' ? 'not shown (needs a location and a key)' : 'not shown (needs a location)',
+    waiting: 'waiting for the first data',
+    ok: 'working',
+    failed: 'could not be fetched',
+  }[state] || 'unknown');
+  function renderInfo() {
+    const i = st.host.connected && st.info && typeof st.info === 'object' ? st.info : null;
+    const note = $('infoNote');
+    note.textContent = i ? '' : st.host.connected ? 'This wall host cannot show info pages (it needs the Mac host).' : 'Not connected to the wall.';
+    note.hidden = !!i;
+    $('infoBody').hidden = !i;
+    $('infoState').textContent = i ? (i.on ? '· on' : '· off') : '';
+    if (!i) return;
+    const fill = (id, value) => {
+      const el = $(id);
+      if (document.activeElement === el || infoDirty.has(id)) return;
+      el.value = value === null || value === undefined ? '' : String(value);
+    };
+    if (document.activeElement !== $('infoOn')) $('infoOn').checked = i.on;
+    fill('infoEvery', Math.round(i.everySec / 60));
+    fill('infoPage', i.pageSec);
+    fill('infoLat', i.lat);
+    fill('infoLon', i.lon);
+    fill('infoZoom', i.zoom);
+    fill('infoMapEvery', Math.round(i.mapEverySec / 60));
+    $('infoKeyNote').textContent = i.hasKey ? 'A key is stored on the Mac host.' : 'No key stored: the traffic map is left out.';
+    $('infoKeyClear').hidden = !i.hasKey;
+    const located = i.lat !== null && i.lon !== null;
+    $('infoShowWeather').disabled = !located;
+    $('infoShowWeather').title = located ? 'Show the weather on the wall now' : 'Needs a latitude and longitude';
+    $('infoShowTraffic').disabled = !located || !i.hasKey;
+    $('infoShowTraffic').title = !located ? 'Needs a latitude and longitude' : i.hasKey ? 'Show the traffic map on the wall now' : 'Needs a Google Maps API key';
+    $('infoStatus').textContent = i.on
+      ? infoWords('Weather', i.weather) + ' · ' + infoWords('Traffic', i.traffic)
+      : 'Info pages are off.';
+  }
+  for (const id of INFO_INPUTS) $(id).addEventListener('input', () => infoDirty.add(id));
+  function saveInfo() {
+    const num = (id) => ($(id).value.trim() === '' ? null : Number($(id).value));
+    const every = num('infoEvery');
+    const page = num('infoPage');
+    const zoom = num('infoZoom');
+    const mapEvery = num('infoMapEvery');
+    const lat = num('infoLat');
+    const lon = num('infoLon');
+    const whole = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+    if (!whole(every, 1, 1440)) return void toast('"Every" must be a whole number of minutes from 1 to 1440.');
+    if (!whole(page, 5, 300)) return void toast('Seconds per page must be a whole number from 5 to 300.');
+    if (!whole(zoom, 3, 18)) return void toast('Map zoom must be a whole number from 3 to 18.');
+    if (!whole(mapEvery, 1, 1440)) return void toast('"New map every" must be a whole number of minutes from 1 to 1440.');
+    if ((lat === null) !== (lon === null)) return void toast('Give both latitude and longitude, or neither.');
+    if (lat !== null && !(lat >= -90 && lat <= 90)) return void toast('Latitude must be from -90 to 90.');
+    if (lon !== null && !(lon >= -180 && lon <= 180)) return void toast('Longitude must be from -180 to 180.');
+    const body = { on: $('infoOn').checked, everySec: every * 60, pageSec: page, mapEverySec: mapEvery * 60, lat, lon, zoom };
+    const key = $('infoKey').value.trim();
+    if (key) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) return void toast('That does not look like a Google Maps API key.');
+      body.key = key;
+    }
+    const saved = [...infoDirty];
+    return call('POST', '/api/info', body).then((ok) => {
+      if (!ok) return;
+      $('infoKey').value = '';
+      for (const id of saved) infoDirty.delete(id);
+      toast('Info pages saved.');
+    });
+  }
+  $('infoSave').addEventListener('click', saveInfo);
+  for (const page of ['Clock', 'Weather', 'Traffic']) {
+    $('infoShow' + page).addEventListener('click', (ev) => {
+      ev.target.blur();
+      call('POST', '/api/info/show', { page: page.toLowerCase() }).then((ok) => { if (ok) toast(page + ' on the wall.'); });
+    });
+  }
+  for (const id of [...INFO_INPUTS, 'infoKey']) $(id).addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.target.blur(); saveInfo(); } });
+  $('infoOn').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/info', { on: ev.target.checked }); });
+  $('infoKeyClear').addEventListener('click', () => {
+    if (confirm('Remove the Google Maps API key from the Mac host?')) call('POST', '/api/info', { key: '' });
+  });
 
   // ---- screen sharing: pick a region of one of the host's displays
   const box = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }; // fractions of the screenshot

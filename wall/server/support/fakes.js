@@ -157,6 +157,9 @@ class FakeHost extends EventEmitter {
     this.audio = null; // { enabled, volume } on a desktop host
     this.screen = null; // { active, display, x, y, w, h, fps } on a desktop host
     this.displays = null;
+    this.info = null; // the info pages on a desktop host (never with the key)
+    this.shownInfo = []; // pages of the showInfo messages received
+    this.infoKey = ''; // the Google Maps key a setInfo stored
     this.devices = [];
     this.ignoreSeek = false; // true: an older host that does not know seekVideo
     this.reportClock = false; // true: pongs carry the host clock, images carry `at`
@@ -183,6 +186,7 @@ class FakeHost extends EventEmitter {
     if (!this.legacyState) Object.assign(state, { view: this.view, effects: this.effects, tzOffsetMin: 0, ball: null });
     if (this.audio) state.audio = this.audio;
     if (this.screen) Object.assign(state, { screen: this.screen, displays: this.displays, devices: this.devices });
+    if (this.info) state.info = this.info;
     if (this.cameras !== undefined) state.cameras = this.cameras;
     if (this.chimes !== undefined) state.chimes = this.chimes;
     return JSON.stringify(state) + '\n';
@@ -255,6 +259,20 @@ class FakeHost extends EventEmitter {
     }
     if (msg.type === 'setScreen' && this.screen) {
       for (const k of Object.keys(this.screen)) if (msg[k] !== undefined) this.screen[k] = msg[k];
+      this.broadcast(this.stateLine());
+      return;
+    }
+    if (msg.type === 'showInfo') {
+      this.shownInfo.push(msg.page); // like the real host: no state follows
+      return;
+    }
+    if (msg.type === 'setInfo' && this.info) {
+      // The key is kept apart, like the real host: state only says whether there is one.
+      for (const k of ['on', 'everySec', 'pageSec', 'mapEverySec', 'lat', 'lon', 'zoom']) if (msg[k] !== undefined) this.info[k] = msg[k];
+      if (typeof msg.key === 'string') {
+        this.infoKey = msg.key;
+        this.info.hasKey = msg.key !== '';
+      }
       this.broadcast(this.stateLine());
       return;
     }

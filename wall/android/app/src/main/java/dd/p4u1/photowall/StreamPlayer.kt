@@ -45,6 +45,7 @@ class StreamPlayer(
     private var alive = true
     private var socket: Socket? = null
     private var generation = 0
+    @Volatile private var turn = 0
 
     /** True while the video is what the user should see (photo mode): the local layer hides itself. */
     @Volatile var showing = false
@@ -75,6 +76,20 @@ class StreamPlayer(
             this.host = host
             this.port = port
             this.active = active
+            generation++
+            HostServer.closeQuietly(socket)
+            monitor.notifyAll()
+        }
+    }
+
+    /**
+     * Degrees the content is turned inside the display (0 or 180). The video surface does not turn
+     * with the views, so the decoder is asked to turn its output instead (Android 6+).
+     */
+    fun setTurn(degrees: Int) {
+        synchronized(monitor) {
+            if (degrees == turn) return
+            turn = degrees
             generation++
             HostServer.closeQuietly(socket)
             monitor.notifyAll()
@@ -209,6 +224,7 @@ class StreamPlayer(
             // unknown keys). Qualcomm decoders otherwise hold several frames back.
             format.setInteger("low-latency", 1)
             format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            if (turn != 0) format.setInteger("rotation-degrees", turn) // MediaFormat.KEY_ROTATION, API 23+
             codec.configure(format, surface, null, 0)
             codec.start()
             decoderName = try { codec.name } catch (e: Exception) { "?" }

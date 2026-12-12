@@ -12,6 +12,7 @@ import android.view.Display
 import android.view.Surface
 import dd.p4u1.photowall.core.Gravity
 import dd.p4u1.photowall.core.GravityAverager
+import dd.p4u1.photowall.core.Orientation
 import dd.p4u1.photowall.core.Vec3
 
 /**
@@ -30,6 +31,8 @@ class GravitySensor(context: Context) {
     }
     private val average = GravityAverager(lowPass = sensor?.type != Sensor.TYPE_GRAVITY)
     private var running = false
+    /** Degrees the content is turned inside the display (see [Orientation.plan]); the interface axes turn with it. */
+    var contentTurn = 0
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             val v = event.values
@@ -61,13 +64,13 @@ class GravitySensor(context: Context) {
     }
 
     /**
-     * The latest average in m/s², in interface axes as the display is actually turned now; null
+     * The latest average in m/s², in interface axes as the content is actually turned now; null
      * while stopped, without a sensor or before the first reading.
      */
     fun gravity(): Vec3? {
         if (!running) return null
         val g = average.average() ?: return null
-        return Gravity.toInterface(g.x, g.y, g.z, displayRotation())
+        return Gravity.toInterface(g.x, g.y, g.z, Orientation.effectiveRotation(displayRotation(), contentTurn))
     }
 
     private fun displayRotation(): Int = try {

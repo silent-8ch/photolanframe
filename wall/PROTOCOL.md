@@ -140,8 +140,6 @@ outer rect  = (d.x - d.bezelX, d.y - d.bezelY, w + 2*d.bezelX, h + 2*d.bezelY)
 
 World bounds `B` = union of the outer rects of **all** devices (online or not).
 
-*(Superseded for photo mode by "Motion (v3)": the picture is now shrunk to fit `B`, not cropped to cover it. Arrange mode's dim preview still uses this.)*
-
 The image (`iw` × `ih` px) covers `B` (aspect-fill, centred):
 
 ```
@@ -255,7 +253,7 @@ a host ignores messages it does not know. `T = W / 1000` (wall time in seconds) 
 
 - Defaults (also what a frame assumes when a field is missing): `view` 1 / 0.5 / 0.5; `effects` as
   shown above; `tzOffsetMin` 0; `ball` null; `image.at` 0.
-- `transition`: `fade` | `wipe` | `none`. `overlay`: `none` | `snow` | `rain` | `fireflies` | `sweep`.
+- `transition`: `fade` | `wipe` | `wipe-left` | `wipe-down` | `wipe-up` | `slide` | `zoom` | `circle` | `random` | `none`. `overlay`: `none` | `snow` | `rain` | `fireflies` | `sweep`.
 - `tzOffsetMin`: the host's current local-time offset from UTC in minutes.
 - `ball` is non-null exactly when `effects.ball` is true.
 - `image.at`: host clock (ms) at which frames start the transition to this picture. The host sets
@@ -282,8 +280,6 @@ Host → every control socket (events, not part of state):
 - `{"type":"nav","dir":1}` – acted on by whatever is feeding pictures (the Mac feed); frames ignore it.
 
 ## View, drift and picture placement
-
-*(Superseded by "Motion (v3)", "Placement".)*
 
 This replaces the "image covers `B`" formulas; with the defaults and drift off it gives the same
 result.
@@ -334,6 +330,27 @@ new picture finished loading if that is later. Both pictures use the current vie
   `xe = B.left - F + p * (B.w + F)`; at world x the new picture has alpha
   `clamp((xe - x) / F + 1, 0, 1)`.
 - `none`: switch when `W ≥ start`.
+
+The stream host draws more (a frame rendering locally shows `fade` for any of these). With
+`e = p² (3 − 2p)`:
+
+- `wipe-left`, `wipe-down`, `wipe-up`: the `wipe` edge travelling right → left, top → bottom and
+  bottom → top. Along an axis of length `L` starting at `a`, `F = 0.15 L`; the edge is at
+  `a − F + p (L + F)` (or `a + L + F − p (L + F)` when travelling backwards) and the new picture has
+  alpha `clamp(d / F + 1, 0, 1)`, `d` being how far the point lies behind the edge.
+- `slide`: both pictures move left by `e · B.w`; the new one starts one `B.w` to the right, so it
+  follows the old one in.
+- `zoom`: the old picture is enlarged about the centre of `B` by `1 + 0.35 e`; the new one is drawn
+  over it with alpha `p`, enlarged by `1 + 0.15 (1 − e)`.
+- `circle`: the new picture opens from the centre of `B`. `R = hypot(B.w, B.h) / 2`, `F = 0.15 R`,
+  `r = −F + p (R + F)`; at distance `d` from the centre its alpha is `clamp((r − d) / F + 1, 0, 1)`.
+- `random`: each picture uses `POOL[floor(hash(image.rev, 7919) · 8)]` with `POOL = fade, wipe,
+  wipe-left, wipe-down, wipe-up, slide, zoom, circle`.
+
+While a transition runs, an outgoing video keeps playing (its sound stops when the transition
+starts). The Mac feed asks for the picture after a video `2000 + 1500` ms plus the host's measured
+preparation time before the video ends (without the `1500` when the transition is `none`), so the
+transition runs over the video's last moments.
 
 ## Overlays
 
@@ -437,10 +454,9 @@ An `FX` control opens the effect settings: Drift on/off, Transition (fade / wipe
 
 # Motion (v3)
 
-Replaces "The image covers `B`" in Geometry and all of "View, drift and picture placement": the
-picture is never cropped to cover the wall. It is shrunk until the whole picture fits inside `B`,
-and it is the picture that moves over the wall (drift, the view's pan), with black wherever the
-picture is not. The idle animation is unchanged.
+Replaces the `driftZoom`/`driftX`/`driftY` formulas in "View, drift and picture placement" whenever
+`effects.drift` is true. With `effects.drift` false, placement is exactly as in v2 with drift off
+(no rotation). The idle animation is unchanged.
 
 ## Ken Burns path (fresh per picture)
 
@@ -450,11 +466,12 @@ picture is not. The idle animation is unchanged.
 Pose `k` of picture `r` (hash is the shared deterministic hash; its second argument wraps as uint32):
 
 ```
+zk(k)  = 1.15 + 0.85 * hash(r, 3k)       // 1.15 … 2.0
 cxk(k) = hash(r, 3k + 1)                 // 0 … 1, clamped below
 cyk(k) = hash(r, 3k + 2)
 ```
 
-Current pose (drift never zooms): `cxp = lerp(cxk(k), cxk(k+1), e)`,
+Current pose: `zp = lerp(zk(k), zk(k+1), e)`, `cxp = lerp(cxk(k), cxk(k+1), e)`,
 `cyp = lerp(cyk(k), cyk(k+1), e)`.
 
 ## Sway
@@ -462,68 +479,32 @@ Current pose (drift never zooms): `cxp = lerp(cxk(k), cxk(k+1), e)`,
 ```
 θ = rad( 3.0 * sin(2π * T / 29) + 1.5 * sin(2π * T / 47 + 0.7) )     // degrees → radians
 c = cos|θ|, n = sin|θ|
+f = c + n * max(B.w, B.h) / min(B.w, B.h)                             // keeps the wall covered
 ```
-
-`|θ|` never exceeds `θM = rad(4.5)`; `cM = cos θM`, `nM = sin θM`.
-
-With `effects.drift` false there is no path and no sway: `cxp = cyp = 0.5`, `θ = 0`.
 
 ## Placement
 
 ```
-s0 = drift ? min(B.w / (iw*cM + ih*nM), B.h / (iw*nM + ih*cM))   // fits at any sway angle: no size pulse
-           : min(B.w / iw, B.h / ih)                              // fits exactly
-s  = s0 * clamp(view.zoom, 1, 8)                // mm per image pixel
-pw = iw * s, ph = ih * s                        // the picture, mm
-Rx = | B.w / 2 - (pw*c + ph*n) / 2 |            // how far the picture's centre may be from B's centre
-Ry = | B.h / 2 - (pw*n + ph*c) / 2 |
-vx = clamp(cxp + (view.cx - 0.5), 0, 1)
-vy = clamp(cyp + (view.cy - 0.5), 0, 1)
-dX = (1 - 2*vx) * Rx                            // picture centre − B centre, world mm
-dY = (1 - 2*vy) * Ry
-lx =  dX * cos θ + dY * sin θ                   // the same offset along the picture's own axes
-ly = -dX * sin θ + dY * cos θ
-cx = 0.5 - lx / pw
-cy = 0.5 - ly / ph
+s0    = max(B.w / iw, B.h / ih)
+z     = clamp(view.zoom * zp, 1, 8) * f
+s     = s0 * z                                        // mm per image pixel
+halfW = (B.w * c + B.h * n) / (2 * iw * s)
+halfH = (B.w * n + B.h * c) / (2 * ih * s)
+cx    = (halfW >= 0.5) ? 0.5 : clamp(cxp + (view.cx - 0.5), halfW, 1 - halfW)
+cy    = (halfH >= 0.5) ? 0.5 : clamp(cyp + (view.cy - 0.5), halfH, 1 - halfH)
 ```
 
 The picture point (`cx * iw`, `cy * ih`) sits at `B`'s centre, the picture is scaled by `s` mm per
 image pixel, and it is rotated by `θ` (positive = clockwise as seen by the viewer) about `B`'s
-centre; so the picture's centre is at `B`'s centre + (`dX`, `dY`). `cx`/`cy` may be outside 0…1.
-Each device maps world mm to its pixels with the same `ppm` and origin as before. While the picture
-is smaller than `B` along an axis it travels inside `B` along it; zoomed past `B` it overflows by
-the same rule. Everything outside the picture is black.
-
-A pinch inverts this: for picture point (`u`, `v`) to sit at world (`wx`, `wy`),
-`(dX, dY) = (wx, wy) − B centre − rot_θ((u − 0.5) * pw, (v − 0.5) * ph)`, then
-`view.cx = clamp((1 − dX / Rx) / 2 − cxp + 0.5, 0, 1)` (0.5 when `Rx` is 0), likewise `view.cy`.
-
-Transitions treat each picture as the picture plus its black surround: a pixel is
-`old * (1 − a) + new * a`, with `a` from "Transitions". Videos and the shared screen are placed the
-same way (the shared screen with drift off and the default view).
-
-On the desktop host, with drift off, each picture stands at its own random spot instead of the
-centre: it places with `view.cx + hash(r, 7001) − 0.5` and `view.cy + hash(r, 7002) − 0.5` in place
-of `view.cx`, `view.cy`.
-
-Test vectors, `B = (0, 0, 300, 100)`:
-
-| picture | drift | view (zoom, cx, cy) | `s` | `cx` | `cy` |
-|---------|-------|---------------------|-----|------|------|
-| 1000 × 1000 | off | 1, 0.5, 0.5 | 0.1 | 0.5 | 0.5 |
-| 1000 × 1000 | off | 1, 0, 0.5 | 0.1 | −0.5 | 0.5 |
-| 1000 × 1000 | off | 1, 1, 0.5 | 0.1 | 1.5 | 0.5 |
-| 3000 × 500 | off | 1, 0.5, 0 | 0.1 | 0.5 | 0 |
-| 1000 × 1000 | off | 4, 0, 0.25 | 0.4 | 0.375 | 0.3125 |
-
-With drift on, a 1000 × 1000 picture has `s0 = 100 / (1000*cM + 1000*nM) = 0.09299069354730463`.
+centre. Each device maps world mm to its pixels with the same `ppm` and origin as before, so the
+rotation is about the same world point on every device.
 
 ## Notes
 
 - During a transition, the outgoing and incoming pictures each use their own `r`/`image.at` path;
   `θ` is shared.
-- Pinch/pan gestures change `view`; the touched device's anchor maths must use the displayed
-  placement including `cxp`, `cyp` and `θ`.
+- Pinch/pan gestures change `view` as before; the touched device's anchor maths must use the
+  displayed placement including `zp`, `cxp`, `cyp`, `θ` and `f`.
 - Motion counts as "something moving" for the redraw rule.
 
 # Streaming (v4)
@@ -656,7 +637,7 @@ applies them and the effect appears in the stream.
   minimum 64×64; `fps` 5–60.
 - While `active`: the host captures that region with ffmpeg avfoundation (`-capture_cursor 1`),
   and in every device's render it replaces the picture with the latest captured frame placed by
-  the "Motion (v3)" placement with drift off and the default view (fitted whole inside `B`, centred, black around it; no sway, no gestures'
+  the v2 cover formulas with drift off and the default view (no Motion v3, no sway, no gestures'
   view changes, no overlays, no ripples, no ball, no mood tint) — still, level and sharp. The
   slideshow should not change the picture while sharing (the Mac feed pauses its timer).
 - `state.image` is unchanged while sharing; when `active` goes false everything resumes as before.
@@ -709,6 +690,12 @@ applies them and the effect appears in the stream.
   "late": n, "dropped": n}` (null when not streaming). The host does not rebroadcast state just
   because stats arrived; stats ride along with the next state broadcast, and `getState` always
   returns the latest.
+- Alongside the stats each device entry carries `"ip"`: the IPv4 address the device last said
+  hello from (not persisted, absent until then and for a browser on the host's own machine), and
+  `"mac"`: its hardware address when the host can look it up (desktop host, from the machine's
+  ARP table). They are for reserving addresses in the router; frames ignore them.
+- A bridge on the host's own machine (web frame, PC frame) sends `{"type":"via","addr":"a.b.c.d"}`
+  before `hello` to name the browser it speaks for. The host honours `via` on loopback sockets only.
 
 ## Camera turn
 
@@ -794,7 +781,15 @@ slice as JPEGs rendered by the desktop host. Needs streaming (ffmpeg) on; off wi
 - `GET /frame.jpg?id=` – that device's slice right now (same renderer as the stream, longest side
   at most 1280 px); a label in arrange mode or before the device is known. The page asks for the
   next frame when the last one has loaded, at most 10 per second.
-- `GET /nav?id=&dir=1|-1` – a swipe (≥ 15 mm within 600 ms, |dx| > 2|dy|): left → `1`, right → `-1`.
+- `GET /nav?id=&axis=x|y&dir=1|-1` – a swipe (≥ 15 mm within 600 ms, more than twice as far along
+  one axis as the other) in the page's own axes: toward its left or top → `1`, else `-1`; `axis`
+  missing means `x`. The host turns it into `nav` for the way the device is mounted and ignores a
+  swipe that is not sideways for the viewer.
+- **Rotation:** a browser cannot force its orientation, so the page is always drawn in the browser's
+  own axes and the host makes up the difference. The slice is rendered upright for the device as
+  mounted and the JPEG is then turned by `rotation` the other way (180 → half a turn; 90 → a quarter
+  turn counter-clockwise; 270 → a quarter turn clockwise). The `hello` the host sends for the browser
+  has width and height swapped while `rotation` is 90 or 270.
 - A browser that asks for nothing for 10 s is dropped and its device goes offline. Live sessions
   are kept alive with `ping` every 5 s.
 
@@ -1084,3 +1079,101 @@ Host motion, two screens A = (0, 0, 60, 100) and C = (70, 0, 60, 100) (a 10 mm g
   would bounce at x = 130 − 8.05 = 121.95, τ = 21.95/VX = 5.069135… s; the bottom bounce is at
   y = 100 − 3.25 = 96.75, τ = 18.7 s. The x bounce comes first: new segment
   (121.95, 62.672838…, −VX, 2.5), `at` = 5069, `n` = 1.
+
+# Info pages (v7, desktop host)
+
+Every so often the desktop host stops showing the picture and shows three pages one after
+another, each of them whole on every screen: a clock, the weather and a traffic map. The host draws them; frames only show the stream
+(or the web frame's JPEGs). Frames without a stream keep showing their normal local rendering.
+
+## State and messages
+
+```json
+"info": { "on": false, "everySec": 300, "pageSec": 20, "mapEverySec": 1200, "lat": null, "lon": null, "zoom": 12,
+          "hasKey": false, "weather": "off", "traffic": "off" }
+```
+
+- Desktop host only (a host without it has no `info` in state and ignores `setInfo`). Persisted,
+  except `weather` and `traffic`.
+- `on`: boolean, default false. `everySec`: 60–86400, default 300. `pageSec`: 5–300, default 20.
+  `mapEverySec`: how old the traffic map may get before it is fetched again, 60–86400, default 1200.
+  `lat` −90…90 and `lon` −180…180 (numbers, or null = not set). `zoom`: map zoom, integer 3–18,
+  default 12.
+- The Google Maps API key is never sent in `state`; `hasKey` says whether one is stored.
+- `weather`, `traffic`: `"off"` (cannot be shown: info off, no location, or for traffic no key),
+  `"waiting"` (not fetched yet), `"ok"`, or `"failed"` (the last fetch failed and there is nothing
+  to show).
+- New control message `setInfo` with any of `on`, `everySec`, `pageSec`, `mapEverySec`, `lat`, `lon`, `zoom`,
+  `key`. Numbers are clamped to the ranges above (`zoom` rounded); `lat`/`lon` accept null; a
+  field of the wrong type is ignored. `key` is a string of at most 128 characters from
+  `A-Z a-z 0-9 _ -`; `""` removes the stored key; anything else is ignored.
+- Set from the Mac feed's control page: `POST /api/info` with the same fields.
+- New control message `showInfo` with `page`: `"clock"`, `"weather"` or `"traffic"`. The host shows
+  that page now for one page slot (`pageSec`), whatever the schedule says and also while `on` is
+  false: it fades in over the picture for `F` ms and the picture fades back in over the `F` ms after
+  the slot. The weather is fetched first if there is none; the traffic map is always fetched anew
+  (the last one fetched is shown if that fails). A page that cannot be made (no location, no key,
+  nothing fetched) is not shown, and neither is anything while a screen is shared. Any other `page`
+  is ignored; no state changes. A second `showInfo` replaces the first. From the control page:
+  `POST /api/info/show` with `{"page": …}`.
+
+## Schedule
+
+With `W` the host's clock in ms, `E = everySec * 1000`, `P = pageSec * 1000`:
+
+```
+c     = W mod E                       // position in the current cycle
+pages = [clock, weather if it has data, traffic if it has data]
+i     = floor(c / P)                  // page i is on while i < pages.size
+```
+
+So the pages start on every multiple of `everySec` since the epoch (with the default, at :00, :05,
+:10 … past the hour). A page without data is left out and the pages after it move up. If
+`pages.size * P > E` the later pages are cut off by the next cycle. Nothing is shown while `on` is
+false.
+
+Cross-fade `F = 1000` ms: each page fades in over the first `F` ms of its slot on top of what was
+there before (the picture for the first page, the previous page otherwise), and the picture fades
+back in over the first `F` ms after the last page's slot. The alpha is linear.
+
+The slideshow keeps running underneath; `state.image` is not changed by the pages.
+
+## Drawing
+
+Every device shows each page whole, scaled down onto its own screen: the page is painted in the
+shape of that screen (same aspect) and fills it, still, level and sharp (no Motion v3, no sway, no
+view changes, no overlays, no ripples, no ball, no bouncing clock, no mood tint). Nothing spans the
+wall and nothing moves: every screen shows the same page at the same time.
+
+The traffic map is one map for all screens: each screen shows it centred on `lat`, `lon`, cropped
+to fill its own shape, with the attribution in its own bottom corners.
+
+- **Clock**: black page; the host computer's local time as `h:mm` (12-hour, no leading zero) with
+  `AM`/`PM`, and under it the weekday and date (`Thursday, December 10`).
+- **Weather**: the place name, the current temperature in °F and conditions, today's high and low,
+  and a row of the next days (name, conditions, high/low).
+- **Traffic**: a road map centred on `lat`, `lon` at `zoom` with live traffic, with Google's
+  attribution (the text "Google Maps" and the copyright line) in a bottom corner.
+
+## Data
+
+- Weather: US National Weather Service, no key. `GET https://api.weather.gov/points/{lat},{lon}`
+  (4 decimals) gives `properties.forecast`, `properties.forecastHourly` and
+  `properties.relativeLocation.properties.city`/`state`. "Now" is the first period of the hourly
+  forecast; the days come from the periods of `forecast` (`name`, `isDaytime`, `temperature`,
+  `shortForecast`). Refreshed every 15 minutes while `on`; the last good data is kept for up to
+  3 hours if a refresh fails. Requests carry `User-Agent: photowall-host`.
+- Traffic: Google Map Tiles API. `POST https://tile.googleapis.com/v1/createSession?key=…` with
+  `{"mapType":"roadmap","language":"en-US","region":"US","layerTypes":["layerTraffic"],
+  "overlay":false,"scale":"scaleFactor2x","highDpi":true}`, then
+  `GET https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=…&key=…` for the tiles under
+  the map (tile size from the session reply; the map is as wide as the widest page and as high as
+  the highest), and
+  `GET https://tile.googleapis.com/tile/v1/viewport?session=…&key=…&zoom=…&north=…&south=…&east=…&west=…`
+  for the copyright line. A new session is made when the stored one is within a day of its
+  `expiry`. The map is fetched during the 60 s before a cycle's pages start, only while at least one
+  device is online, and only when there is none or the one there would be `mapEverySec` old or
+  more at that cycle's start; in between the cycles show the map they have (a cycle shows the map
+  that was there when it began). A `showInfo` for the traffic page fetches a new map, which then
+  counts as the newest. If fetching fails the old map stays for one more cycle. Tiles are kept in
+  memory only.

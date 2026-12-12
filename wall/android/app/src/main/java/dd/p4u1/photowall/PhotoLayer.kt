@@ -2,7 +2,6 @@ package dd.p4u1.photowall
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -10,7 +9,6 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.Region
 import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
@@ -418,16 +416,8 @@ class PhotoLayer(private val view: View, private val ctl: WallController, privat
         canvas.translate(px(bounds.centerX), py(bounds.centerY))
         if (theta != 0.0) canvas.rotate(Math.toDegrees(theta).toFloat())
         canvas.drawBitmap(pic.bitmap, null, rect, bitmapPaint)
-        // black around the picture, blended the same way, so whatever is underneath fades out with it
-        if (Build.VERSION.SDK_INT >= 26) canvas.clipOutRect(rect) else {
-            @Suppress("DEPRECATION")
-            canvas.clipRect(rect, Region.Op.DIFFERENCE)
-        }
-        aroundPaint.alpha = alpha
-        canvas.drawPaint(aroundPaint)
         canvas.restore()
     }
-    private val aroundPaint = Paint().apply { color = Color.BLACK }
 
     /** New picture left of the edge, plus a soft band of width F drawn through a small alpha-masked layer. */
     private fun drawWipe(canvas: Canvas, pic: WallController.Picture, p: Double, drift: Boolean, t: Double) {

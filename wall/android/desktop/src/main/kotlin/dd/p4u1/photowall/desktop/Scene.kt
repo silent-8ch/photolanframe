@@ -19,6 +19,9 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
     class Shot(val state: WallState, val bounds: RectD?)
 
     lateinit var server: HostServer
+
+    /** The info pages (v7), when this host has them. */
+    @Volatile var info: InfoPages? = null
     @Volatile var shot: Shot? = null
         private set
     @Volatile var current: Pic? = null
@@ -70,12 +73,22 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
                 val seq = ++loadSeq
                 HostServer.daemon("pw-scene-load") { load(img, seq) }
             }
-            // the outgoing picture is only kept for the transition
+            // the outgoing picture is only kept for the transition; its sound ends where the transition starts
             val prev = previous
+            if (prev is VideoPic && System.currentTimeMillis() >= transitionStartMs) prev.setAudio(null)
             if (prev != null && System.currentTimeMillis() > transitionStartMs + Fx.TRANSITION_MS + 1000) {
                 prev.close()
                 previous = null
             }
+        }
+    }
+
+    /** For tests: puts pictures in place as [load] would, without a host image behind them. */
+    internal fun place(cur: Pic?, old: Pic?, startMs: Double) {
+        synchronized(this) {
+            current = cur
+            previous = old
+            transitionStartMs = startMs
         }
     }
 
@@ -102,8 +115,8 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
                 return
             }
             previous?.close()
+            // an outgoing video keeps playing until the transition is over: a frozen frame would show as a pause
             previous = current
-            (previous as? VideoPic)?.close() // stop decoding and sound; its last frame stays in the ring
             current = pic
             (pic as? VideoPic)?.setAudio(shot?.state?.audio ?: server.snapshot().audio)
             // start = image.at, or the moment the picture finished loading if that is later
@@ -113,6 +126,13 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
 
     /** The newest captured screen frame while screen sharing is on, else null. */
     fun screenFrame(): Frame? = if (shot?.state?.screen?.active == true) screens?.frame() else null
+
+    /**
+     * The info page(s) to draw at wall time [wallMs], or null for the normal rendering alone. Never
+     * while a screen is shared: that replaces everything.
+     */
+    fun infoShow(wallMs: Double): InfoPages.Show? =
+        if (shot?.state?.screen?.active == true) null else info?.show(wallMs)
 
     /** The eased view at wall time [wallMs], written to [out] as zoom, cx, cy. */
     fun view(wallMs: Double, out: DoubleArray) {

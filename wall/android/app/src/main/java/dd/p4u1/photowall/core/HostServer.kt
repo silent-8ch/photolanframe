@@ -117,7 +117,11 @@ class HostServer(
     /** `--no-audio`: `audio.enabled` is always reported false. */
     private val audioForcedOff: Boolean = false,
     /** Screen sharing; only the desktop host has it. */
-    private val screenSupport: ScreenSupport? = null
+    private val screenSupport: ScreenSupport? = null,
+    /** Info pages (v7); only the desktop host has them. */
+    private val infoSupport: InfoSupport? = null,
+    /** Hardware address for an IP address, when the host can look one up (desktop host only). Must not block. */
+    private val macLookup: ((String) -> String?)? = null
 ) {
     private val lock = Any()
     private val persistLock = Any()
@@ -139,6 +143,8 @@ class HostServer(
     private var chimeTarget = 0L
     /** Latest `deviceStats` per device id, host receive time in `at`. Not persisted. */
     private val deviceStats = HashMap<String, DeviceStats>()
+    /** The address each device last said hello from. Not persisted. */
+    private val deviceAddrs = HashMap<String, String>()
 
     /** The desktop host's per-device stream numbers (null when that device is not streaming). */
     @Volatile var streamNumbers: ((String) -> StreamNumbers?)? = null
@@ -231,9 +237,9 @@ class HostServer(
 
     /** Must hold [lock]. */
     private fun snapshotLocked(withStats: Boolean = false): WallState {
-        val snap = state.snapshot(imagePort, safeTz()).let { if (withStats) it.copy(stats = statsLocked(it.devices)) else it }
+        val snap = state.snapshot(imagePort, safeTz()).let { if (withStats) it.copy(stats = statsLocked(it.devices), net = netLocked(it.devices)) else it }
             .let { it.copy(tilt = tiltLocked()) }
-        if (stream == null && !audioControls && screenSupport == null) return snap
+        if (stream == null && !audioControls && screenSupport == null && infoSupport == null) return snap
         val audio = if (!audioControls) null else state.audio().let { if (audioForcedOff) it.copy(enabled = false) else it }
         val displays = screenSupport?.let {
             try {
@@ -244,8 +250,24 @@ class HostServer(
         }
         return snap.copy(
             stream = stream, audio = audio,
-            screen = if (screenSupport != null) state.screen() else null, displays = displays
+            screen = if (screenSupport != null) state.screen() else null, displays = displays,
+            // the key stays in the host: a snapshot only says whether one is stored
+            info = if (infoSupport != null) state.info().let { it.copy(key = "", keyStored = it.hasKey) } else null
         )
+    }
+
+    /** The stored Google Maps API key ("" = none), for the desktop host's own requests. Never log it. */
+    fun infoKey(): String = synchronized(lock) { state.info().key }
+
+    /**
+     * The desktop host's report of what its info pages have to show (`waiting`, `ok` or `failed`; a
+     * page that cannot be shown stays `off`). State is broadcast only when a status changed.
+     */
+    fun setInfoStatus(weather: String, traffic: String) {
+        if (infoSupport == null) return
+        synchronized(lock) {
+            if (running && state.setInfoStatus(weather, traffic)) changedLocked(persist = false)
+        }
     }
 
     /** Must hold [lock]. The wall's down from the fresh gravity reports, or null. */
@@ -253,6 +275,24 @@ class HostServer(
         if (gravity.isEmpty()) return null
         val now = wallClock()
         return Tilt.down(gravity.values.filter { now - it.second <= Tilt.FRESH_MS }.map { it.first })
+    }
+
+    /** Must hold [lock]. Where each device last connected from, with its hardware address when it can be found. */
+    private fun netLocked(devices: List<Device>): Map<String, NetAddr> {
+        if (deviceAddrs.isEmpty()) return emptyMap()
+        val out = HashMap<String, NetAddr>()
+        for (d in devices) {
+            val ip = deviceAddrs[d.id] ?: continue
+            val mac = macLookup?.let {
+                try {
+                    NetAddr.mac(it(ip))
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            out[d.id] = NetAddr(ip, mac)
+        }
+        return out
     }
 
     /** Must hold [lock]. Reported stats merged with the host's stream numbers, for every device that has either. */
@@ -336,6 +376,14 @@ class HostServer(
         /** Only the newest undelivered state is kept, so a slow peer never accumulates a backlog of states. */
         private val pendingState = java.util.concurrent.atomic.AtomicReference<String?>(null)
         @Volatile var deviceId: String? = null
+        private val local = socket.inetAddress?.isLoopbackAddress == true
+        /** Where the device is: the socket's peer, or what a bridge on this machine said with `via`. */
+        @Volatile var addr: String? = NetAddr.lan(socket.inetAddress?.hostAddress)
+
+        /** Only a socket from this very machine may speak for another address. */
+        fun via(a: String?) {
+            if (local) addr = NetAddr.lan(a)
+        }
         // touched only by this connection's reader thread
         val rippleLimit = RateLimiter(RIPPLES_PER_SECOND)
         val navLimit = RateLimiter(NAVS_PER_SECOND)
@@ -550,6 +598,20 @@ class HostServer(
                 mutate { state.setScreen(ScreenMath.clamp(ScreenMath.patch(state.screen(), o), displays)) }
             }
 
+            "setInfo" -> {
+                if (infoSupport == null) return // only the desktop host draws info pages
+                mutate { state.setInfo(InfoMath.clamp(InfoMath.patch(state.info(), o))) }
+            }
+
+            "showInfo" -> {
+                val page = InfoMath.pageOf(Protocol.str(o, "page")) ?: return
+                try {
+                    infoSupport?.showNow(page)
+                } catch (e: Exception) {
+                    log("showInfo failed: ${e.javaClass.simpleName}")
+                }
+            }
+
             "seekVideo" -> {
                 val position = Protocol.num(o, "positionMs") ?: return
                 mutate { state.seekVideo(position) }
@@ -593,6 +655,8 @@ class HostServer(
                 synchronized(lock) { if (state.ballThrow(x, y, vx, vy)) changedLocked(persist = false) }
             }
 
+            "via" -> conn.via(Protocol.str(o, "addr"))
+
             "hello" -> {
                 val h = Protocol.decodeHello(o)
                 if (h == null) {
@@ -612,6 +676,8 @@ class HostServer(
                         state.setOnline(previousId, false)
                     }
                     state.hello(h)
+                    val addr = conn.addr
+                    if (addr != null) deviceAddrs[h.id] = addr
                     changedLocked()
                 }
                 // A device has exactly one live socket; the newest wins.
@@ -685,6 +751,7 @@ class HostServer(
                     when (state.forget(id)) {
                         HostState.ForgetResult.REMOVED -> {
                             deviceStats.remove(id)
+                            deviceAddrs.remove(id)
                             changedLocked()
                         }
                         HostState.ForgetResult.ONLINE -> conn.send(Protocol.error("Device is online"))

@@ -4,7 +4,7 @@
 // (v2)" and `setBrightness`): validation of what we send, and reading of
 // what the host reports.
 
-const TRANSITIONS = ['fade', 'wipe', 'none'];
+const TRANSITIONS = ['fade', 'wipe', 'wipe-left', 'wipe-down', 'wipe-up', 'slide', 'zoom', 'circle', 'random', 'none'];
 const OVERLAYS = ['none', 'snow', 'rain', 'fireflies', 'sweep'];
 const EFFECT_FIELDS = {
   drift: 'boolean',
@@ -278,6 +278,82 @@ function readScreenState(msg) {
   return out;
 }
 
+const INFO = { minEvery: 60, maxEvery: 86400, minPage: 5, maxPage: 300, minZoom: 3, maxZoom: 18, maxKey: 128 };
+const INFO_FETCH = ['off', 'waiting', 'ok', 'failed'];
+const INFO_KEY = /^[A-Za-z0-9_-]*$/;
+
+/**
+ * `{on?, everySec?, pageSec?, mapEverySec?, lat?, lon?, zoom?, key?}` -> a `setInfo` message
+ * (PROTOCOL.md, "Info pages (v7, desktop host)"). The Google Maps API key is
+ * only passed on to the host: no error message ever repeats it.
+ */
+function validateInfo(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  const message = { type: 'setInfo' };
+  const allowed = ['on', 'everySec', 'pageSec', 'mapEverySec', 'lat', 'lon', 'zoom', 'key'];
+  for (const field of Object.keys(body)) {
+    if (!allowed.includes(field)) return fail(`unknown info setting "${String(field).slice(0, 40)}"`);
+  }
+  if (body.on !== undefined) {
+    if (typeof body.on !== 'boolean') return fail('on must be true or false');
+    message.on = body.on;
+  }
+  const whole = [
+    ['everySec', INFO.minEvery, INFO.maxEvery, 'seconds'],
+    ['pageSec', INFO.minPage, INFO.maxPage, 'seconds'],
+    ['mapEverySec', INFO.minEvery, INFO.maxEvery, 'seconds'],
+    ['zoom', INFO.minZoom, INFO.maxZoom, ''],
+  ];
+  for (const [k, lo, hi, unit] of whole) {
+    if (body[k] === undefined) continue;
+    if (!isInt(body[k]) || body[k] < lo || body[k] > hi) return fail(`${k} must be a whole number${unit ? ' of ' + unit : ''} from ${lo} to ${hi}`);
+    message[k] = body[k];
+  }
+  for (const [k, limit] of [['lat', 90], ['lon', 180]]) {
+    if (body[k] === undefined) continue;
+    if (body[k] !== null && (!isNumber(body[k]) || body[k] < -limit || body[k] > limit)) return fail(`${k} must be a number from -${limit} to ${limit}, or null`);
+    message[k] = body[k];
+  }
+  if (body.key !== undefined) {
+    if (typeof body.key !== 'string' || body.key.length > INFO.maxKey || !INFO_KEY.test(body.key)) {
+      return fail('That does not look like a Google Maps API key');
+    }
+    message.key = body.key;
+  }
+  if (Object.keys(message).length === 1) return fail('nothing to change');
+  return { message };
+}
+
+const INFO_PAGES = ['clock', 'weather', 'traffic'];
+
+/** `{page}` -> a `showInfo` message: show that info page now. */
+function validateInfoShow(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('expected an object');
+  if (typeof body.page !== 'string' || !INFO_PAGES.includes(body.page)) return fail(`page must be one of: ${INFO_PAGES.join(', ')}`);
+  return { message: { type: 'showInfo', page: body.page } };
+}
+
+/** The `info` part of a `state` (the info pages), tidied; null when the host has none. Never carries the key. */
+function readInfoState(msg) {
+  const i = msg && msg.info;
+  if (!i || typeof i !== 'object' || Array.isArray(i)) return null;
+  const clamp = (v, lo, hi, fallback) => (isNumber(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback);
+  const coord = (v, limit) => (isNumber(v) && v >= -limit && v <= limit ? v : null);
+  const fetched = (v) => (INFO_FETCH.includes(v) ? v : 'off');
+  return {
+    on: i.on === true,
+    everySec: clamp(i.everySec, INFO.minEvery, INFO.maxEvery, 300),
+    pageSec: clamp(i.pageSec, INFO.minPage, INFO.maxPage, 20),
+    mapEverySec: clamp(i.mapEverySec, INFO.minEvery, INFO.maxEvery, 1200),
+    lat: coord(i.lat, 90),
+    lon: coord(i.lon, 180),
+    zoom: clamp(i.zoom, INFO.minZoom, INFO.maxZoom, 12),
+    hasKey: i.hasKey === true,
+    weather: fetched(i.weather),
+    traffic: fetched(i.traffic),
+  };
+}
+
 /** Width / height of the wall's bounding box (PROTOCOL.md, Geometry), or null without devices. */
 function wallAspect(devices) {
   if (!Array.isArray(devices)) return null;
@@ -301,6 +377,9 @@ function wallAspect(devices) {
 const THERMAL = ['nominal', 'fair', 'serious', 'critical'];
 
 /** The devices of a `state`, with their stats (PROTOCOL.md, "Device stats") tidied for the page. */
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
+
 function readDevices(msg) {
   if (!Array.isArray(msg.devices)) return [];
   const num = (v) => (isNumber(v) ? v : null);
@@ -316,6 +395,9 @@ function readDevices(msg) {
       platform: typeof d.platform === 'string' ? d.platform.slice(0, 20) : '',
       order: num(d.order),
       online: d.online === true,
+      // Where the host last saw the device, for reserving its address in the router.
+      ip: typeof d.ip === 'string' && IPV4.test(d.ip) ? d.ip : null,
+      mac: typeof d.mac === 'string' && MAC.test(d.mac) ? d.mac.toLowerCase() : null,
       chimes: d.chimes !== false, // missing or not a boolean -> true (PROTOCOL.md, "Muting one device")
       stats: s && {
         battery: isNumber(s.battery) ? Math.min(1, Math.max(0, s.battery)) : null,
@@ -361,8 +443,12 @@ module.exports = {
   readAudioState,
   readChimes,
   readDevices,
+  readInfoState,
   readScreenState,
   regionToDisplay,
+  validateInfo,
+  validateInfoShow,
+  INFO_PAGES,
   validateScreen,
   wallAspect,
   readWallState,
