@@ -3,7 +3,8 @@
 const { spawn: nodeSpawn } = require('node:child_process');
 
 const SERVICE_TYPE = '_photowall._tcp';
-const DNS_SD = '/usr/bin/dns-sd';
+// Part of macOS; on Windows it comes with Apple's Bonjour and is found on the PATH.
+const DNS_SD = process.platform === 'win32' ? 'dns-sd' : '/usr/bin/dns-sd';
 
 /**
  * `dns-sd -B` output line ->
@@ -91,7 +92,7 @@ function runUntil({ spawn, command, args, parse, timeoutMs, track }) {
 }
 
 /**
- * Finds the wall host with macOS's `dns-sd`: browse -> resolve -> address.
+ * Finds the wall host with `dns-sd`: browse -> resolve -> address.
  * `discover()` resolves to `{ host, port, name }` or null.
  */
 function createDiscovery({ spawn = nodeSpawn, command = DNS_SD, timeoutMs = 3000 } = {}) {
@@ -120,6 +121,7 @@ function createDiscovery({ spawn = nodeSpawn, command = DNS_SD, timeoutMs = 3000
 }
 
 module.exports = {
+  DNS_SD,
   SERVICE_TYPE,
   createDiscovery,
   parseAddressLine,

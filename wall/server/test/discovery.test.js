@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createDiscovery, parseAddressLine, parseBrowseLine, parseResolveLine } = require('../lib/discovery');
+const { DNS_SD, createDiscovery, parseAddressLine, parseBrowseLine, parseResolveLine } = require('../lib/discovery');
 const { parseArgs } = require('../lib/config');
 
 const BROWSE = [
@@ -74,7 +74,7 @@ test('discover: browse, resolve, look up the address', async () => {
     ['-L', 'Photo Wall', '_photowall._tcp', 'local.'],
     ['-G', 'v4', 'Android.local.'],
   ]);
-  assert.ok(calls.every((c) => c.command === '/usr/bin/dns-sd'));
+  assert.ok(calls.every((c) => c.command === DNS_SD));
   assert.ok(calls.every((c) => c.child.killed), 'every dns-sd process is stopped');
 });
 

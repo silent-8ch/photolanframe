@@ -9,7 +9,9 @@ const {
   DEFAULT_GIF_MAX,
   GIF_LIMITS,
   animatedWebpToGif,
+  exeName,
   findFfmpeg,
+  sipsToFfmpegArgs,
   needsShrink,
   shrinkGif,
   sipsStillArgs,
@@ -29,6 +31,7 @@ const VIDEO_TYPES = {
   m4v: 'video/x-m4v',
   mov: 'video/quicktime',
   webm: 'video/webm',
+  mkv: 'video/x-matroska',
 };
 Object.assign(CONTENT_TYPES, VIDEO_TYPES);
 const VIDEO_EXTS = Object.keys(VIDEO_TYPES);
@@ -154,6 +157,7 @@ function looksLikeImage(head, name) {
       // ISO media / QuickTime: the file starts with one of these atoms.
       return ['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'pnot'].includes(ascii(4, 8));
     case 'webm':
+    case 'mkv':
       return head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3; // EBML
     default:
       return false;
@@ -186,17 +190,23 @@ function looksLikeImage(head, name) {
 class Library {
   constructor({ dir, cacheDir, sipsPath = '/usr/bin/sips', ffmpegPath, runSips, runFfmpeg, probeDuration, gifMax = DEFAULT_GIF_MAX, log = () => {} }) {
     const ffmpeg = ffmpegPath === undefined ? findFfmpeg() : ffmpegPath;
-    this.probeDuration = probeDuration || durationProber(ffmpeg ? path.join(path.dirname(ffmpeg), 'ffprobe') : null);
+    this.probeDuration = probeDuration || durationProber(ffmpeg ? path.join(path.dirname(ffmpeg), exeName('ffprobe')) : null);
     this._durations = new Map(); // key -> video length in ms, or null while unknown
     this.gifMax = gifMax;
     this._gifSizes = new Map(); // key -> longest side of a .gif file (0: not a GIF)
     this._noShrink = new Set(); // keys of big GIFs with a single frame
     this.dir = path.resolve(dir);
     this.cacheDir = path.resolve(cacheDir);
-    this.runSips = runSips || toolRunner(sipsPath, 60000);
-    this.runFfmpeg = runFfmpeg || toolRunner(ffmpegPath === undefined ? findFfmpeg() : ffmpegPath, 180000);
+    this.runFfmpeg = runFfmpeg || toolRunner(ffmpeg, 180000);
+    // Windows has no sips: ffmpeg makes the stills and thumbnails there
+    this.runSips =
+      runSips ||
+      (process.platform === 'win32' && sipsPath === '/usr/bin/sips'
+        ? (args) => this.runFfmpeg(sipsToFfmpegArgs(args))
+        : toolRunner(sipsPath, 60000));
     this.log = log;
     this.onChange = () => {};
+    this._extras = []; // files that live elsewhere: see setExtras
     this.entries = new Map();
     this.names = [];
     this.unlisted = new Map(); // name -> { name, source, pending, reason }
@@ -316,6 +326,15 @@ class Library {
     };
   }
 
+  /**
+   * Files outside the folder that are offered as well, as `{ name, source, title }`: `name` is the
+   * (safe, unique) name each goes by here, `source` its path. Their entries carry `external: true`,
+   * and nothing here ever changes or removes such a file. Takes effect at the next scan.
+   */
+  setExtras(list) {
+    this._extras = (list || []).filter((x) => x && isSafeName(x.name) && typeof x.source === 'string');
+  }
+
   /** Re-reads the folder. Returns the sorted list of picture names. */
   scan() {
     let dirents;
@@ -330,12 +349,13 @@ class Library {
     const entries = new Map();
     const unlisted = new Map();
     const keep = new Set();
-    for (const d of dirents) {
-      const name = d.name;
+    const candidates = dirents.map((d) => ({ name: d.name, source: path.join(this.dir, d.name) }));
+    for (const x of this._extras) candidates.push({ name: x.name, source: x.source, title: x.title, external: true });
+    for (const { name, source, title, external } of candidates) {
       if (!isSafeName(name)) continue;
+      if (external && (entries.has(name) || unlisted.has(name))) continue; // a file in the folder has the name
       const direct = isDirectImage(name);
       if (!direct && !isHeic(name)) continue;
-      const source = path.join(this.dir, name);
       let st;
       try {
         // lstat: symlinks are not followed, so the folder can not be used to
@@ -348,6 +368,7 @@ class Library {
       const key = this._key(source, st);
       keep.add(key);
       const base = { name, source, mtime: Math.trunc(st.mtimeMs), key };
+      if (external) Object.assign(base, { external: true, title: title || name });
       const conversion = this._conversion(name, key, source);
       if (!conversion) {
         const entry = { ...base, file: source, size: st.size, type: contentTypeFor(name) };

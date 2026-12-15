@@ -568,8 +568,10 @@ devices show the same moment together:
 - **iOS:** `AVSampleBufferDisplayLayer` with a `controlTimebase` whose time is wall time
   (seconds), rate 1, re-synced from the offset estimate at most once per second only if it
   differs by > 10 ms; each sample's presentation timestamp = its wall time.
-- **Latency:** the host renders `D = 250 ms` ahead of its wall time (frame wall time = host now +
-  250 ms at render time), so frames arrive before they are due.
+- **Latency:** the host renders `D` ms ahead of its wall time (frame wall time = host now + `D` at
+  render time), so frames arrive before they are due. `D` is 250 by default; a host may use more for a
+  slow network (the desktop host uses 600, `--lead <ms>`). Devices need not know `D`: they only
+  present each frame at its wall time.
 
 ## Fallback
 
@@ -585,7 +587,7 @@ applies them and the effect appears in the stream.
 
 ## Videos (stream host only)
 
-- `setImage` may point at a video (mp4, mov, m4v, webm — anything the host's ffmpeg/ffprobe reads).
+- `setImage` may point at a video (mp4, mov, m4v, webm, mkv — anything the host's ffmpeg/ffprobe reads).
   Only the desktop host accepts videos; a phone host answers `error` "Videos need the Mac host".
 - The host probes it (ffprobe: width, height, duration, has audio), stores the file, and sets
   `image` to `{"kind": "video", "rev", "width", "height", "durationMs", "at", ...}`. `width`/
@@ -619,7 +621,7 @@ applies them and the effect appears in the stream.
 
 - New control message `seekVideo` with `positionMs` (clamped to 0…`durationMs`). Ignored unless
   the current image is a video.
-- The host sets `image.at = hostNow + 250 - positionMs` (the 250 ms stream lead, so the jump is
+- The host sets `image.at = hostNow + D - positionMs` (`D` is the stream lead, 250 ms by default, so the jump is
   seen without a backwards glitch), restarts audio at `positionMs` if audio is on, and broadcasts
   state. Everything timed from `image.at` (video frame, Motion v3 path) follows. This is not a new
   picture: `image.rev` is unchanged and no transition runs.
@@ -653,6 +655,8 @@ applies them and the effect appears in the stream.
 - Every second a streaming device sends on its **stream** socket (device → host, one JSON line,
   the only data a device ever sends after `streamHello`):
   `{"type":"streamStats","shown":N,"late":N,"dropped":N,"queue":N}` — counts for the last second.
+  A device may add `"diag":"<text>"` (printable ASCII, ≤ 160 characters) saying what its decoder
+  is doing; the host only prints it in its log when the device shows no frames.
 - The host keeps a quality level per device id (remembered while the host runs):
 
 | level | fps | size cap (longer side) |
@@ -664,8 +668,9 @@ applies them and the effect appears in the stream.
 | 4     | 20  | 540                    |
 
 - Step down one level when, in 3 consecutive reports, `late + dropped > 10%` of the frames the
-  level sends per second. Step up one level after 60 s in a row with `late + dropped == 0` at the
-  current level; after a step up, if it has to step down again within 60 s, don't try stepping up
+  level sends per second. Step up one level after 60 s at the current level in which `late + dropped`
+  stayed within 3% of the frames the level sent (and the latest report is not itself over the 10%);
+  otherwise a new 60 s starts; after a step up, if it has to step down again within 60 s, don't try stepping up
   again for 10 minutes.
 - A level change restarts that device's stream: the host closes the socket; the device reconnects
   and gets a new `streamInfo` (with the new `width`, `height`, `fps`). Frame wall times stay on the
@@ -795,10 +800,9 @@ slice as JPEGs rendered by the desktop host. Needs streaming (ffmpeg) on; off wi
 
 # Chimes (v5)
 
-Westminster Quarters played by the whole wall at once, in four-part harmony: on every note of the
-tune every app frame (Android and iOS; not web frames, not the desktop host) strikes at the same
-shared wall time, each playing its own voice of the chord, so together the phones sound the
-harmonized tune.
+Westminster Quarters played by the whole wall at once, in unison: on every note of the tune
+every app frame (Android and iOS; not web frames, not the desktop host) strikes the same bell at
+the same shared wall time. There is no harmony (see "No harmony").
 
 ## State
 
@@ -822,7 +826,7 @@ Host → every control socket (event, not part of state):
 
 ```json
 {"type":"chime","at":1796340600000,"volume":0.6,"players":["<id>","<id>"],
- "notes":[{"voice":0,"hz":415.30,"t":0,"hour":false},{"voice":1,"hz":164.81,"t":0,"hour":false}, ...]}
+ "notes":[{"voice":0,"hz":415.30,"t":0,"hour":false},{"voice":1,"hz":415.30,"t":0,"hour":false}, ...]}
 ```
 
 - `at`: host wall time (ms) of the first note. `t`: ms after `at`. `voice`: 0–3. `hz`: the
@@ -839,7 +843,7 @@ Host → every control socket (event, not part of state):
 - Each device in `state.devices` carries `"chimes": <bool>` (default true; a missing field means
   true). Persisted with the device.
 - `setDevice` accepts `chimes` (boolean) alongside its other fields; non-boolean is ignored.
-- A device with `chimes` false is left out of `players`, so the other frames cover all voices.
+- A device with `chimes` false is left out of `players`.
   Frames need no change for this: the host decides the players.
 
 ## When the host chimes
@@ -875,26 +879,13 @@ Timing: notes of a change are 750 ms apart; the next change starts 1500 ms after
 of the previous one. Hour strikes: `h12` times (12-hour clock, 12 for noon/midnight), the first
 3000 ms after the last note of the last change, then every 2500 ms.
 
-## The harmony
+## No harmony
 
-Every melody note is one chord of four notes, all with the same `t`:
+Only the four melody bells are ever played. Every melody note is sent once per voice in use,
+all with the same `hz` and `t`: voices 0 until `min(n, 4)` for `n` players. By the rule above
+each player then rings every note exactly once, so all the frames play the tune in unison.
 
-- voice 0: the melody bell itself;
-- voices 1, 2, 3: from the chord chosen for that note, in this table (Hz). No voice goes below
-  B3 (246.94 Hz), the lowest melody bell: low notes sound muddy on small phone speakers, so the
-  bass (voice 1) and any other chord note that would fall lower is written an octave or more up:
-
-| melody note | position in its change | chord | voice 1 (bass) | voice 2 | voice 3 |
-|-------------|------------------------|-------|----------------|---------|---------|
-| G♯4 | any       | E major (I)  | E4 329.63  | B3 246.94 | E4 329.63 |
-| F♯4 | any       | B major (V)  | B3 246.94 | D♯4 311.13 | B3 246.94 |
-| E4  | last      | E major (I)  | E4 329.63  | G♯4 415.30 | B3 246.94 |
-| E4  | not last  | A major (IV) | A4 440.00 | C♯4 277.18 | A4 440.00 |
-| B3  | last      | B major (V)  | B3 246.94 | F♯4 369.99 | D♯4 311.13 |
-| B3  | not last  | E major (I)  | E4 329.63  | G♯4 415.30 | E4 329.63 |
-
-Hour strikes are an E major chord, all four voices at once, `hour: true`:
-voice 0 E4 329.63, voice 1 E4 329.63, voice 2 G♯4 415.30, voice 3 B3 246.94.
+Hour strikes are the E4 bell alone (329.63 Hz), sent the same way, `hour: true`.
 
 ## The sound (identical on both platforms)
 

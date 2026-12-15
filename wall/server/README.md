@@ -26,13 +26,34 @@ are converted on the Mac and the converted copy is what the wall gets:
 - animated WebP becomes an animated GIF with `ffmpeg` (`brew install ffmpeg`),
   sized to fit what the wall can play.
 
-Videos (mp4, mov, m4v, webm; uploads up to 2 GB) can be added too. They need
+Videos (mp4, mov, m4v, webm, mkv; uploads up to 2 GB) can be added too. They need
 the Mac wall host, play once with sound, and the slideshow waits for the video
 to end before moving on. A phone host refuses them and the feed skips ahead.
 
 A picture that cannot be converted is refused at upload, or listed under the
 grid with the reason if it was put in the folder by hand. Sub-folders,
 dotfiles and symlinks are ignored.
+
+## Photo library (random)
+
+For a big photo collection that has an index: an SQLite database with a `files`
+table (`path` relative to the collection's folder, `album`, `name`, `ext`,
+`kind` `photo` or `video`, `is_motion`, `size`). Name both when starting:
+
+    npm start -- --photos-db "E:\Google Photos\photo-index\photos.db" --photos-root "E:\Google Photos\Takeout\Google Photos"
+
+They are remembered in `state.json`, so a plain `npm start` does it afterwards.
+Then choose "Photo library (random)" or one of the combinations under
+*Pictures from*. About two dozen random photos and videos are on offer at a
+time; each is swapped for a new random one after it was shown.
+
+- The database is only read, and only opened for the moment of a query; the
+  collection's files are never changed or deleted ("×" on such a picture only
+  takes it off the list).
+- Shown: jpg, png, gif, webp, bmp, heic up to 50 MB; mp4, m4v, mov, mkv up to
+  200 MB. Other formats (avi, mts, mpg, ...) and Pixel motion clips are passed over.
+- The albums `Trash`, `Locked Folder` and `Failed Videos` are never drawn from.
+- Needs Node 22.5 or newer (for its built-in SQLite).
 
 ## GIPHY
 

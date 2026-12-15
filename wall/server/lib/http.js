@@ -10,7 +10,8 @@ const { sanitizeFilename, looksLikeImage, placeUnique, isVideo } = require('./pi
 const { RATINGS, cleanQuery, isGiphyKey } = require('./giphy');
 const { validateAudio, validateBrightness, validateCameras, validateChimeNow, validateChimes, validateDeviceChimes, validateEffects, validateInfo, validateInfoShow, validateScreen, validateSeek, validateView } = require('./wall');
 
-const SOURCES = ['folder', 'giphy', 'both'];
+const SOURCES = ['folder', 'giphy', 'both', 'photos', 'folder+photos', 'all'];
+const PHOTO_KINDS = ['both', 'mostly-videos', 'photos', 'videos'];
 const REMOTE_GIPHY = /^\/remote\/giphy\/([A-Za-z0-9]{1,64})\.gif$/;
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -215,7 +216,7 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
   function upload(req, res, query) {
     const name = sanitizeFilename(query.get('name') || '');
     if (!name) {
-      return rejectBody(req, res, 400, 'Not an accepted type (jpg, png, webp, gif, bmp, heic, mp4, mov, m4v, webm)');
+      return rejectBody(req, res, 400, 'Not an accepted type (jpg, png, webp, gif, bmp, heic, mp4, mov, m4v, webm, mkv)');
     }
     const video = isVideo(name);
     const maxUploadBytes = video ? maxVideoBytes : maxImageBytes;
@@ -330,6 +331,10 @@ function createHandler(ctl, { pagePath, maxUploadBytes: maxImageBytes = MAX_UPLO
     if (body.source !== undefined) {
       if (!SOURCES.includes(body.source)) return { error: `source must be one of: ${SOURCES.join(', ')}` };
       patch.source = body.source;
+    }
+    if (body.photosKinds !== undefined) {
+      if (!PHOTO_KINDS.includes(body.photosKinds)) return { error: `photosKinds must be one of: ${PHOTO_KINDS.join(', ')}` };
+      patch.photosKinds = body.photosKinds;
     }
     if (body.giphyQuery !== undefined) {
       const q = cleanQuery(body.giphyQuery);

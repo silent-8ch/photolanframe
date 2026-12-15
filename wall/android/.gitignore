@@ -5,3 +5,5 @@ build/
 *.iml
 .kotlin/
 desktop/host-data/
+host.log
+host.log.err

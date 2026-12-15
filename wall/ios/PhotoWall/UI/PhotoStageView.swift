@@ -318,7 +318,8 @@ final class PhotoStageView: UIView {
                 if streamClient.isConnected {
                     streamClient.send(StreamStats(shown: statsShown, late: statsLate,
                                                   dropped: max(0, stats.dropped - statsDroppedBase),
-                                                  queue: stats.queued + stats.pending))
+                                                  queue: stats.queued + stats.pending,
+                                                  diag: streamDiag(stats)))
                 }
                 statsSince = now
                 statsShown = 0
@@ -355,6 +356,21 @@ final class PhotoStageView: UIView {
             hudUpdated = now
             updateHUD()
         }
+    }
+
+    /// What the decoder is doing, for the host's log: this is how a stream that shows nothing
+    /// can be told apart from afar (decoder silent, clock wrong, nothing arriving).
+    private func streamDiag(_ stats: StreamDecoder.Stats) -> String {
+        var parts = ["dec \(stats.decoded)", "err \(stats.errors)", "fly \(stats.inFlight)",
+                     "pend \(stats.pending)", "q \(stats.queued)", "rst \(stats.restarts)"]
+        if let ahead = stats.aheadMs, ahead.isFinite { parts.append(String(format: "ahead %.0f", ahead)) }
+        if stats.skewMs != 0 { parts.append(String(format: "skew %.0f", stats.skewMs)) }
+        if stats.stuck { parts.append("stuck") }
+        if let clock = clockInfo?() {
+            parts.append(String(format: "off %.0f", clock.offset))
+            if let rtt = clock.rtt { parts.append(String(format: "rtt %.0f", rtt)) }
+        }
+        return parts.joined(separator: " ")
     }
 
     func addRipple(x: Double, y: Double, at: Double) {
@@ -675,12 +691,15 @@ final class PhotoStageView: UIView {
                 let level = StreamQuality.label(width: info.width, height: info.height, fps: info.fps, nativeLonger: native)
                 lines.append(String(format: "%@  %dx%d@%.0f  %@", level, info.width, info.height, info.fps, StreamDecoder.name))
                 lines.append("queue \(stats.queued)+\(stats.pending)  errors \(stats.errors)")
+                if stats.skewMs != 0 || stats.restarts > 0 {
+                    lines.append(String(format: "clock shift %.0f ms  decoder rebuilt %d", stats.skewMs, stats.restarts))
+                }
             }
         } else {
             if streamClient.isStarted {
                 let stats = streamDecoder.stats()
                 lines.append(streamClient.isConnected
-                    ? "LOCAL (stream up, no frame yet: dec \(stats.decoded) err \(stats.errors) q \(stats.queued)+\(stats.pending))"
+                    ? "LOCAL (stream up, no frame yet: dec \(stats.decoded) err \(stats.errors) q \(stats.queued)+\(stats.pending) fly \(stats.inFlight) rst \(stats.restarts))"
                     : "LOCAL (stream not connected)")
             } else {
                 lines.append("LOCAL")

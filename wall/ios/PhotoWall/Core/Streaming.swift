@@ -264,17 +264,85 @@ enum StreamQueue {
     }
 }
 
+/// A device whose wall clock is far behind the host's never finds a frame due: every packet
+/// stays in the future until the backlog is thrown away. When the newest packet stays further
+/// ahead than any host's lead for a few seconds, frames are timed by their arrival instead
+/// (shifted by `skewMs`), which gives up exact sync with the other devices but shows the video.
+struct StreamSkew: Equatable {
+    /// More than the longest lead a host uses (2 s).
+    static let maxAheadMs = 3000.0
+    /// How far ahead of now the newest packet is placed.
+    static let targetMs = 400.0
+    /// The clock must look wrong for this long (s) before anything is shifted.
+    static let persistS = 3.0
+    /// A shift is redone when the newest packet has drifted this far from where it was put.
+    static let redoAheadMs = 1500.0
+    static let redoBehindMs = -500.0
+
+    /// Subtracted from every presentation time; 0 while the clock is trusted.
+    private(set) var skewMs = 0.0
+    private var aheadSince: Double?
+
+    mutating func reset() {
+        skewMs = 0
+        aheadSince = nil
+    }
+
+    /// `aheadMs` is the newest packet's presentation time minus wall time, unshifted; `now` is
+    /// monotonic seconds. True when `skewMs` changed.
+    mutating func update(aheadMs: Double, now: Double) -> Bool {
+        guard aheadMs.isFinite, now.isFinite else { return false }
+        if aheadMs > StreamSkew.maxAheadMs {
+            if skewMs == 0 {
+                guard let since = aheadSince else {
+                    aheadSince = now
+                    return false
+                }
+                guard now - since >= StreamSkew.persistS else { return false }
+                skewMs = aheadMs - StreamSkew.targetMs
+                return true
+            }
+            let placed = aheadMs - skewMs
+            if placed > StreamSkew.redoAheadMs || placed < StreamSkew.redoBehindMs {
+                skewMs = aheadMs - StreamSkew.targetMs
+                return true
+            }
+            return false
+        }
+        // The clock is plausible (again).
+        aheadSince = nil
+        if skewMs != 0 {
+            skewMs = 0
+            return true
+        }
+        return false
+    }
+}
+
 /// PROTOCOL.md "Adaptive stream quality": what a streaming device reports every second.
 struct StreamStats: Equatable {
     var shown = 0
     var late = 0
     var dropped = 0
     var queue = 0
+    /// Free text about the decoder for the host's log; left out of the line when nil.
+    var diag: String? = nil
 
-    /// `{"type":"streamStats","shown":N,"late":N,"dropped":N,"queue":N}` + newline.
+    /// `{"type":"streamStats","shown":N,"late":N,"dropped":N,"queue":N}` + newline, with
+    /// `"diag":"..."` added when there is one.
     func line() -> Data {
-        let text = "{\"type\":\"streamStats\",\"shown\":\(max(0, shown)),\"late\":\(max(0, late)),\"dropped\":\(max(0, dropped)),\"queue\":\(max(0, queue))}\n"
+        var text = "{\"type\":\"streamStats\",\"shown\":\(max(0, shown)),\"late\":\(max(0, late)),\"dropped\":\(max(0, dropped)),\"queue\":\(max(0, queue))"
+        if let diag = diag {
+            text += ",\"diag\":\"\(StreamStats.plain(diag))\""
+        }
+        text += "}\n"
         return Data(text.utf8)
+    }
+
+    /// Letters, digits, spaces and a little punctuation only (nothing JSON needs escaped), at most 160 characters.
+    static func plain(_ text: String) -> String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:+-_/")
+        return String(text.filter { allowed.contains($0) }.prefix(160))
     }
 }
 

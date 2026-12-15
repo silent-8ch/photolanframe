@@ -18,8 +18,15 @@ object StreamProtocol {
     const val MAX_PAYLOAD = 8 * 1024 * 1024
     const val MAX_SIDE = 1280
     const val MIN_SIDE = 16
-    /** The host renders this far ahead of its wall time. */
+    /** The default for [leadMs]. */
     const val LEAD_MS = 250L
+    const val MIN_LEAD_MS = 100L
+    const val MAX_LEAD_MS = 2000L
+    /**
+     * The host renders this far ahead of its wall time. Devices show each frame at its own wall time,
+     * so a host may raise this (set once, before streaming starts) to ride out a slow network.
+     */
+    @Volatile var leadMs = LEAD_MS
     const val KEYFRAME_SECONDS = 2
     const val FALLBACK_MS = 2000L
 
@@ -273,19 +280,32 @@ object StreamQuality {
         fun n(key: String) = (Protocol.int(o, key) ?: 0).coerceIn(0, 100_000)
         return intArrayOf(n("shown"), n("late"), n("dropped"), n("queue"))
     }
+
+    /**
+     * The optional `diag` text of a `streamStats` line (what the device's decoder is doing), for the
+     * host's log only: printable ASCII, at most 160 characters; null when there is none.
+     */
+    fun parseDiag(line: String): String? {
+        val o = Protocol.parse(line) ?: return null
+        if (Protocol.type(o) != "streamStats") return null
+        val text = (o.opt("diag") as? String ?: return null).filter { it in ' '..'~' }.take(160)
+        return text.ifEmpty { null }
+    }
 }
 
 /**
  * The host's quality level for one device. Steps down after 3 consecutive reports with
- * late + dropped above 10% of the level's frame rate; steps up after 60 s of reports with none at
- * all; a step up that has to be undone within 60 s blocks further step-ups for 10 minutes.
+ * late + dropped above 10% of the level's frame rate; steps up after 60 s in which late + dropped
+ * stayed within 3% of the frames sent (a few late frames are the network, not the level); a step
+ * up that has to be undone within 60 s blocks further step-ups for 10 minutes.
  * A device that never reports stays where it is (level 0). Not thread-safe.
  */
 class QualityController(private val clock: () -> Long) {
     var level = 0
         private set
     private var badReports = 0
-    private var cleanSince = -1L
+    private var windowStart = -1L
+    private var windowBad = 0L
     private var lastStepUpAt = Long.MIN_VALUE / 2
     private var noStepUpUntil = Long.MIN_VALUE / 2
 
@@ -293,19 +313,26 @@ class QualityController(private val clock: () -> Long) {
     fun onStats(late: Int, dropped: Int): Int? {
         val now = clock()
         val bad = late + dropped
-        if (bad == 0) {
-            badReports = 0
-            if (cleanSince < 0) cleanSince = now
-            if (level > 0 && now - cleanSince >= STEP_UP_AFTER_MS && now >= noStepUpUntil) {
-                level--
-                lastStepUpAt = now
-                reset()
-                return level
+        val fps = StreamQuality.level(level).fps
+        if (windowStart < 0) {
+            windowStart = now // the first report starts the window; its own counts are not part of it
+            windowBad = 0
+        } else {
+            windowBad += bad
+            val elapsed = now - windowStart
+            if (elapsed >= STEP_UP_AFTER_MS) {
+                if (windowBad * 1_000_000 > TOLERATED_PER_MILLE * fps * elapsed) {
+                    windowStart = now // too many late frames for a step up: start a new window
+                    windowBad = 0
+                } else if (level > 0 && now >= noStepUpUntil && bad * 10 <= fps) {
+                    level--
+                    lastStepUpAt = now
+                    reset()
+                    return level
+                }
             }
-            return null
         }
-        cleanSince = -1
-        if (bad * 10 > StreamQuality.level(level).fps) {
+        if (bad * 10 > fps) {
             if (++badReports >= BAD_REPORTS && level < StreamQuality.MAX_LEVEL) {
                 if (now - lastStepUpAt < RETRY_WINDOW_MS) noStepUpUntil = now + BACKOFF_MS
                 level++
@@ -320,12 +347,15 @@ class QualityController(private val clock: () -> Long) {
 
     private fun reset() {
         badReports = 0
-        cleanSince = -1
+        windowStart = -1
+        windowBad = 0
     }
 
     companion object {
         const val BAD_REPORTS = 3
         const val STEP_UP_AFTER_MS = 60_000L
+        /** Late + dropped frames a step-up window may contain, per thousand frames sent. */
+        const val TOLERATED_PER_MILLE = 30L
         const val RETRY_WINDOW_MS = 60_000L
         const val BACKOFF_MS = 600_000L
     }

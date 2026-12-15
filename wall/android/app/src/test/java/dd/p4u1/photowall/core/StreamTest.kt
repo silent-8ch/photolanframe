@@ -505,6 +505,11 @@ class StreamQualityTest {
         assertArrayEquals(intArrayOf(0, 5, 0, 0), StreamQuality.parseStats("{\"type\":\"streamStats\",\"late\":5,\"shown\":-3,\"queue\":\"x\"}"))
         assertNull(StreamQuality.parseStats("{\"type\":\"streamHello\",\"id\":\"x\"}"))
         assertNull(StreamQuality.parseStats("junk"))
+        assertNull(StreamQuality.parseDiag(line))
+        assertEquals("dec 5 fly 6", StreamQuality.parseDiag("{\"type\":\"streamStats\",\"shown\":0,\"diag\":\"dec 5\\n fly 6\"}"))
+        assertNull(StreamQuality.parseDiag("{\"type\":\"streamStats\",\"diag\":7}"))
+        assertNull(StreamQuality.parseDiag("{\"type\":\"streamHello\",\"diag\":\"x\"}"))
+        assertEquals(160, StreamQuality.parseDiag("{\"type\":\"streamStats\",\"diag\":\"" + "a".repeat(500) + "\"}")!!.length)
         val info = StreamProtocol.info(960, 540, 30, 2)
         assertArrayEquals(intArrayOf(960, 540, 30), StreamProtocol.parseInfo(info))
         assertEquals(2, StreamProtocol.parseInfoLevel(info))
@@ -544,13 +549,26 @@ class StreamQualityTest {
         assertEquals(0, c.level)
     }
 
-    @Test fun aSingleLateFrameRestartsTheCleanMinute() {
+    @Test fun aFewLateFramesDoNotStopAStepUp() {
         val c = controller()
         feed(c, 3, late = 60)
-        feed(c, 59, late = 0)
-        assertEquals(emptyList<Int>(), feed(c, 1, late = 1)) // not bad enough to count toward a step down, but not clean
-        assertEquals(emptyList<Int>(), feed(c, 60, late = 0))
+        assertEquals(1, c.level)
+        // level 1 sends 30 fps: a minute is 1800 frames, of which 3% (54) may be late or dropped
+        feed(c, 30, late = 0)
+        assertEquals(emptyList<Int>(), feed(c, 2, late = 27)) // a burst: two bad seconds, not three in a row
+        assertEquals(emptyList<Int>(), feed(c, 28, late = 0))
         assertEquals(listOf(0), feed(c, 1, late = 0))
+    }
+
+    @Test fun tooManyLateFramesStartANewMinute() {
+        val c = controller()
+        feed(c, 3, late = 60)
+        feed(c, 30, late = 0)
+        assertEquals(emptyList<Int>(), feed(c, 2, late = 28)) // 56 late: over the 3%
+        assertEquals(emptyList<Int>(), feed(c, 29, late = 0)) // the minute ends over budget and a new one starts
+        assertEquals(emptyList<Int>(), feed(c, 59, late = 0))
+        assertEquals(listOf(0), feed(c, 1, late = 0))
+        assertEquals(0, c.level)
     }
 
     @Test fun aFailedStepUpBlocksFurtherStepUpsForTenMinutes() {

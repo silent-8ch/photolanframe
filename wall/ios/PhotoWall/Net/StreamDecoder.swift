@@ -26,6 +26,16 @@ final class StreamDecoder {
         var queued = 0
         /// Compressed packets waiting to be decoded.
         var pending = 0
+        /// Frames handed to VideoToolbox that have not come back.
+        var inFlight = 0
+        /// Times the decoder was rebuilt because frames stopped coming back.
+        var restarts = 0
+        /// The newest waiting packet's presentation time minus wall time (ms), as last seen; nil when none was waiting.
+        var aheadMs: Double?
+        /// See `StreamSkew`: not 0 while frames are timed by arrival because the clock looks wrong.
+        var skewMs = 0.0
+        /// The decode thread has been inside one call for more than 2 s.
+        var stuck = false
     }
 
     static let name = "VideoToolbox"
@@ -35,6 +45,8 @@ final class StreamDecoder {
     static let leadMs = 120.0
     /// About 3 s at 60 fps; beyond this the stream is cut back to the next keyframe.
     static let maxPending = 180
+    /// Frames are in the decoder and none has come back for this long (s): the decoder is rebuilt.
+    static let stallS = 1.5
 
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "p4u1.dd.photowall.decode", qos: .userInitiated)
@@ -52,6 +64,11 @@ final class StreamDecoder {
     private var pumpStarted = 0.0
     private var stallLogged = false
     private var loggedFirstFrame = false
+    private var skew = StreamSkew()
+    private var lastAheadMs: Double?
+    /// When a frame last went into or came out of VideoToolbox (system uptime).
+    private var lastProgress = 0.0
+    private var restarts = 0
 
     // Decode-queue only.
     private var session: VTDecompressionSession?
@@ -77,6 +94,8 @@ final class StreamDecoder {
         chainBroken = false
         resetRequested = true
         loggedFirstFrame = false
+        skew.reset()
+        lastAheadMs = nil
         lock.unlock()
     }
 
@@ -105,6 +124,27 @@ final class StreamDecoder {
     func pump(wallMs: Double) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
+        if let newest = pending.last {
+            let ahead = Double(newest.ptsMs) - wallMs
+            lastAheadMs = ahead
+            if skew.update(aheadMs: ahead, now: now) {
+                NSLog("PW: stream packets are %.0f ms ahead of the wall clock; shifting frame times by %.0f ms", ahead, skew.skewMs)
+            }
+        } else {
+            lastAheadMs = nil
+        }
+        if inFlight > 0, now - lastProgress > StreamDecoder.stallS {
+            // VideoToolbox took frames and gave nothing back: forget them and build a new session.
+            NSLog("PW: stream decoder returned nothing for %.1f s (%d in flight, %d pending); rebuilding it", now - lastProgress, inFlight, pending.count)
+            restarts += 1
+            epoch += 1
+            counters.dropped += inFlight + pending.count
+            inFlight = 0
+            pending.removeAll()
+            dropUntilKeyframe = true
+            chainBroken = false
+            resetRequested = true
+        }
         if pumpScheduled {
             if now - pumpStarted > 2, !stallLogged {
                 stallLogged = true
@@ -155,6 +195,11 @@ final class StreamDecoder {
         var s = counters
         s.queued = frames.count
         s.pending = pending.count
+        s.inFlight = inFlight
+        s.restarts = restarts
+        s.aheadMs = lastAheadMs
+        s.skewMs = skew.skewMs
+        s.stuck = pumpScheduled && ProcessInfo.processInfo.systemUptime - pumpStarted > 2
         return s
     }
 
@@ -183,7 +228,8 @@ final class StreamDecoder {
             needsKeyframe = true
         }
         // Behind: if a later keyframe is already due, start again from it.
-        if let key = pending.lastIndex(where: { $0.keyframe && Double($0.ptsMs) <= wallMs }), key > 0 {
+        let shift = skew.skewMs
+        if let key = pending.lastIndex(where: { $0.keyframe && Double($0.ptsMs) - shift <= wallMs }), key > 0 {
             counters.dropped += key
             pending.removeFirst(key)
         }
@@ -191,7 +237,8 @@ final class StreamDecoder {
 
         while true {
             lock.lock()
-            guard let next = pending.first, Double(next.ptsMs) <= wallMs + StreamDecoder.leadMs,
+            let skewMs = skew.skewMs
+            guard let next = pending.first, Double(next.ptsMs) - skewMs <= wallMs + StreamDecoder.leadMs,
                   frames.count + inFlight < StreamDecoder.maxOutstanding else {
                 lock.unlock()
                 return
@@ -199,7 +246,7 @@ final class StreamDecoder {
             pending.removeFirst()
             let myEpoch = epoch
             lock.unlock()
-            decode(next, epoch: myEpoch)
+            decode(next, epoch: myEpoch, skewMs: skewMs)
         }
     }
 
@@ -232,7 +279,7 @@ final class StreamDecoder {
         return status == noErr ? out : nil
     }
 
-    private func decode(_ packet: StreamPacket, epoch myEpoch: Int) {
+    private func decode(_ packet: StreamPacket, epoch myEpoch: Int, skewMs: Double) {
         let nals = H264.splitNALUnits(packet.payload)
         guard !nals.isEmpty else {
             count(dropped: 1)
@@ -266,8 +313,10 @@ final class StreamDecoder {
         }
         lock.lock()
         inFlight += 1
+        lastProgress = ProcessInfo.processInfo.systemUptime
         lock.unlock()
-        let pts = packet.ptsMs
+        // The time the frame is due on this device's wall clock.
+        let pts = packet.ptsMs - Int64(skewMs.rounded())
         var info = VTDecodeInfoFlags()
         let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
                                                        flags: [._EnableAsynchronousDecompression],
@@ -295,6 +344,7 @@ final class StreamDecoder {
         defer { lock.unlock() }
         guard frameEpoch == epoch else { return }
         inFlight = max(0, inFlight - 1)
+        lastProgress = ProcessInfo.processInfo.systemUptime
         guard status == noErr, let image = image else {
             counters.errors += 1
             counters.dropped += 1

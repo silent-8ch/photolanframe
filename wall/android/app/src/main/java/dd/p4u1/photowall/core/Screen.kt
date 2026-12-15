@@ -91,6 +91,6 @@ object ScreenMath {
     /** `seekVideo`: the new image.at so that [positionMs] (clamped to 0…durationMs) plays at hostNow + lead. */
     fun seekAt(hostNowMs: Long, positionMs: Double, durationMs: Long): Long {
         val p = Limits.clamp(if (positionMs.isNaN()) 0.0 else positionMs, 0.0, maxOf(0L, durationMs).toDouble())
-        return hostNowMs + StreamProtocol.LEAD_MS - Math.round(p)
+        return hostNowMs + StreamProtocol.leadMs - Math.round(p)
     }
 }

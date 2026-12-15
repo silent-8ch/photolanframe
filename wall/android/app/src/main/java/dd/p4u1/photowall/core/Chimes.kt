@@ -14,7 +14,7 @@ data class ChimesPatch(val on: Boolean? = null, val volume: Double? = null) {
     fun applyTo(c: ChimeSettings): ChimeSettings = ChimeSettings(on ?: c.on, volume ?: c.volume)
 }
 
-/** One note of a chord: [voice] 0–3 at pitch [hz], [t] ms after the event's `at`; [hour] for hour strikes. */
+/** One bell stroke for one [voice] 0–3 at pitch [hz], [t] ms after the event's `at`; [hour] for hour strikes. */
 data class ChimeNote(val voice: Int, val hz: Double, val t: Long, val hour: Boolean = false)
 
 /** A `chime` event. [at] is host wall time (ms) of the first note. */
@@ -49,7 +49,7 @@ object Chimes {
     /** Exponential decay time constant D (s). */
     const val DECAY_S = 0.8
     const val HOUR_DECAY_S = 1.6
-    /** Peak gain at volume 1: keeps four overlapping notes below clipping. */
+    /** Peak gain at volume 1: leaves room for notes that overlap as they ring out. */
     const val NOTE_GAIN = 0.5
     const val ATTACK_S = 0.010
     const val END_FADE_S = 0.050
@@ -64,21 +64,8 @@ object Chimes {
     /** Melody bell frequencies (Hz): G♯4 F♯4 E4 B3. */
     val MELODY_HZ = doubleArrayOf(415.30, 369.99, 329.63, 246.94)
 
-    // No voice goes below B3, the lowest melody bell: the bass (BASS_E/BASS_A/BASS_B) and any other chord
-    // note that would fall lower is written an octave or more up so small phone speakers can play it.
-    private const val BASS_E = 329.63
-    private const val BASS_A = 440.00
-    private const val BASS_B = 246.94
-    private const val B3 = 246.94
-    private const val CS4 = 277.18
-    private const val DS4 = 311.13
-    private const val E4 = 329.63
-    private const val FS4 = 369.99
-    private const val GS4 = 415.30
-    private const val A4 = 440.00
-
-    /** The hour strike chord (E major), voices 0–3. */
-    val HOUR_CHORD = doubleArrayOf(E4, BASS_E, GS4, B3)
+    /** The hour strike bell: E4. */
+    const val HOUR_HZ = 329.63
 
     val CHANGES: List<IntArray> = listOf(
         intArrayOf(0, 1, 2, 3),
@@ -98,51 +85,41 @@ object Chimes {
         return if (h == 0) 12 else h
     }
 
-    /**
-     * The chord (Hz of voices 0–3) for melody [bell] 0–3; [last] when it is the last note of its change.
-     * Voice 0 is the melody bell itself.
-     */
-    fun chord(bell: Int, last: Boolean): DoubleArray {
-        require(bell in 0..3) { "bell must be 0–3" }
-        val m = MELODY_HZ[bell]
-        return when (bell) {
-            0 -> doubleArrayOf(m, BASS_E, B3, E4)
-            1 -> doubleArrayOf(m, BASS_B, DS4, B3)
-            2 -> if (last) doubleArrayOf(m, BASS_E, GS4, B3) else doubleArrayOf(m, BASS_A, CS4, A4)
-            else -> if (last) doubleArrayOf(m, BASS_B, FS4, DS4) else doubleArrayOf(m, BASS_E, GS4, E4)
-        }
-    }
-
-    private fun addChord(out: MutableList<ChimeNote>, hz: DoubleArray, t: Long, hour: Boolean) {
-        for (v in 0 until VOICES) out.add(ChimeNote(v, hz[v], t, hour))
-    }
+    /** How many voices carry the tune for [players] players: one each, so nobody plays a note twice at once. */
+    fun voicesFor(players: Int): Int = players.coerceIn(1, VOICES)
 
     /**
-     * The chords of [quarter] (1–4), plus [strikes] hour strike chords after the last change, each as
-     * four notes (voices 0–3) with the same `t`. Strikes are only meaningful with quarter 4; pass 0 for none.
+     * The melody of [quarter] (1–4), plus [strikes] hour strikes after the last change. There is no
+     * harmony: every note is the melody bell alone, repeated for voices 0 until [voices] (same `hz`
+     * and `t`) so that every player rings it. Strikes are only meaningful with quarter 4; pass 0 for none.
      */
-    fun notes(quarter: Int, strikes: Int = 0): List<ChimeNote> {
+    fun notes(quarter: Int, strikes: Int = 0, voices: Int = 1): List<ChimeNote> {
         require(quarter in 1..4) { "quarter must be 1–4" }
+        val n = voices.coerceIn(1, VOICES)
         val out = ArrayList<ChimeNote>()
+        fun add(hz: Double, t: Long, hour: Boolean) {
+            for (v in 0 until n) out.add(ChimeNote(v, hz, t, hour))
+        }
         var start = 0L
         var last = 0L
         for (c in QUARTERS[quarter - 1]) {
             val change = CHANGES[c - 1]
             for ((i, bell) in change.withIndex()) {
                 last = start + i * NOTE_GAP_MS
-                addChord(out, chord(bell, i == change.size - 1), last, false)
+                add(MELODY_HZ[bell], last, false)
             }
             start = last + CHANGE_GAP_MS
         }
-        for (s in 0 until strikes.coerceAtLeast(0)) addChord(out, HOUR_CHORD, last + STRIKE_FIRST_MS + s * STRIKE_GAP_MS, true)
+        for (s in 0 until strikes.coerceAtLeast(0)) add(HOUR_HZ, last + STRIKE_FIRST_MS + s * STRIKE_GAP_MS, true)
         return out
     }
 
     /** The full hour chime: quarter 4 plus [hour12] strikes. */
-    fun hourNotes(hour12: Int): List<ChimeNote> = notes(4, hour12)
+    fun hourNotes(hour12: Int, voices: Int = 1): List<ChimeNote> = notes(4, hour12, voices)
 
     /** The notes for [b]: its quarter, with the hour's strikes on the hour. */
-    fun notesFor(b: ChimeBoundary): List<ChimeNote> = if (b.quarter == 4) hourNotes(b.hour12) else notes(b.quarter)
+    fun notesFor(b: ChimeBoundary, voices: Int = 1): List<ChimeNote> =
+        if (b.quarter == 4) hourNotes(b.hour12, voices) else notes(b.quarter, 0, voices)
 
     private fun localMs(hostMs: Long, tzOffsetMin: Int): Long = hostMs + tzOffsetMin * 60_000L
 
@@ -192,14 +169,14 @@ object Chimes {
         if (!settings.on) return null
         val players = players(devices)
         if (players.isEmpty()) return null
-        return ChimeEvent(b.at, settings.volume, players, notesFor(b))
+        return ChimeEvent(b.at, settings.volume, players, notesFor(b, voicesFor(players.size)))
     }
 
     /** `chimeNow`: the full hour chime for the current local hour, 1500 ms from [nowMs]; null with no players. */
     fun now(nowMs: Long, tzOffsetMin: Int, settings: ChimeSettings, devices: Collection<Device>): ChimeEvent? {
         val players = players(devices)
         if (players.isEmpty()) return null
-        return ChimeEvent(nowMs + LEAD_MS, settings.volume, players, hourNotes(hour12(localHour(nowMs, tzOffsetMin))))
+        return ChimeEvent(nowMs + LEAD_MS, settings.volume, players, hourNotes(hour12(localHour(nowMs, tzOffsetMin)), voicesFor(players.size)))
     }
 
     // ---------------------------------------------------------------- sound

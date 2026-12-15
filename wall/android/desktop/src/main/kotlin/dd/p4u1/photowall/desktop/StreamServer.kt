@@ -23,17 +23,37 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Builds the ffmpeg command line for one device's encoder. */
 object EncoderCommand {
-    fun build(ffmpeg: String, width: Int, height: Int, fps: Int, videotoolbox: Boolean): List<String> {
+    /**
+     * [nobuffer] passes `-fflags nobuffer`. With the ffmpeg 7 on the Windows PC that flag does the
+     * opposite of what it says for a raw video pipe: every frame waits inside ffmpeg until the next one
+     * arrives (measured: libx264 5 ms without it, a whole frame interval more with it), so it is left
+     * out there. It stays on the Mac, where the timings were measured with it.
+     */
+    fun build(
+        ffmpeg: String, width: Int, height: Int, fps: Int, videotoolbox: Boolean, amf: Boolean = false,
+        nobuffer: Boolean = !Platform.windows
+    ): List<String> {
         val bitrate = StreamProtocol.bitrate(width, height)
         val gop = fps * StreamProtocol.KEYFRAME_SECONDS
-        val cmd = ArrayList<String>(
+        val cmd = ArrayList<String>(listOf(ffmpeg, "-hide_banner", "-loglevel", "error"))
+        if (nobuffer) cmd.addAll(listOf("-fflags", "nobuffer"))
+        cmd.addAll(
             listOf(
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize", "32",
+                "-probesize", "32",
                 "-analyzeduration", "0", "-f", "rawvideo", "-pix_fmt", "bgr0", "-video_size", "${width}x$height",
                 "-framerate", fps.toString(), "-i", "pipe:0", "-an"
             )
         )
-        if (videotoolbox) {
+        if (amf) {
+            // AMD's hardware encoder (Windows). It ignores -g for keyframes, so they are asked for one by one,
+            // and each then comes as an IDR with its parameter sets. It writes access unit delimiters itself.
+            cmd.addAll(
+                listOf(
+                    "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-profile:v", "constrained_baseline",
+                    "-rc", "cbr", "-forced_idr", "1", "-force_key_frames", "expr:eq(mod(n,$gop),0)"
+                )
+            )
+        } else if (videotoolbox) {
             // +low_delay switches VideoToolbox to its low-latency rate control: measured ~85 ms through the pipe
             // instead of ~185 ms (11 frames) without it, which used up the whole 250 ms lead.
             cmd.addAll(
@@ -56,12 +76,19 @@ object EncoderCommand {
         cmd.addAll(
             listOf(
                 "-pix_fmt", "yuv420p", "-bf", "0", "-g", gop.toString(), "-b:v", bitrate.toString(),
-                "-maxrate", (bitrate * 3 / 2).toString(), "-bufsize", bitrate.toString(),
-                "-bsf:v", "h264_metadata=aud=insert", "-flush_packets", "1", "-f", "h264", "pipe:1"
+                "-maxrate", (bitrate * 3 / 2).toString(), "-bufsize", bitrate.toString()
             )
         )
+        if (!amf) cmd.addAll(listOf("-bsf:v", "h264_metadata=aud=insert"))
+        cmd.addAll(listOf("-flush_packets", "1", "-f", "h264", "pipe:1"))
         return cmd
     }
+
+    /** Encodes a few black frames with h264_amf to nowhere: exit 0 only where an AMD card can really do it. */
+    fun amfTest(ffmpeg: String): List<String> = listOf(
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30", "-frames:v", "5",
+        "-c:v", "h264_amf", "-usage", "ultralowlatency", "-profile:v", "constrained_baseline", "-pix_fmt", "yuv420p", "-f", "null", "-"
+    )
 
     /**
      * VideoToolbox holds about 5 frames whatever the frame rate (measured ~100 ms at 60 fps, ~200 ms at 30,
@@ -69,6 +96,13 @@ object EncoderCommand {
      * would arrive late; libx264 (zerolatency) stays near 100 ms there.
      */
     fun useVideotoolbox(available: Boolean, fps: Int): Boolean = available && fps >= VIDEOTOOLBOX_MIN_FPS
+
+    /**
+     * h264_amf holds one frame whatever the frame rate (measured through the pipe: 22 ms at 60 fps,
+     * 39 ms at 30) where libx264 holds none, so like VideoToolbox it is only for the full frame rate.
+     * The slower levels are smaller pictures that libx264 does cheaply.
+     */
+    fun useAmf(available: Boolean, fps: Int): Boolean = available && fps >= VIDEOTOOLBOX_MIN_FPS
 
     const val VIDEOTOOLBOX_MIN_FPS = 60
 }
@@ -83,7 +117,10 @@ class StreamServer(
     private val tools: Tools,
     private val port: Int,
     private val fps: Int,
-    /** `videotoolbox` (default, hardware) or `x264` (software: ~20 ms latency, about a third of a core per 720p stream). */
+    /**
+     * `videotoolbox` (default) means hardware where there is some: VideoToolbox on a Mac, an AMD card's
+     * h264_amf on Windows. `x264` is software: ~20 ms latency, about a third of a core per 720p stream.
+     */
     private val encoderChoice: String = "videotoolbox"
 ) {
     private var socket: ServerSocket? = null
@@ -92,10 +129,15 @@ class StreamServer(
     private val quality = HashMap<String, QualityController>()
     @Volatile private var running = false
     @Volatile private var videotoolbox = true
+    @Volatile private var amf = false
 
     fun start() {
-        videotoolbox = encoderChoice != "x264" &&
-            (tools.run(listOf(tools.ffmpeg, "-hide_banner", "-encoders"), 20) ?: "").contains("h264_videotoolbox")
+        val encoders = if (encoderChoice == "x264") "" else tools.run(listOf(tools.ffmpeg, "-hide_banner", "-encoders"), 20) ?: ""
+        videotoolbox = encoders.contains("h264_videotoolbox")
+        // ffmpeg lists h264_amf on every Windows PC; only a test tells whether this one has the card for it
+        amf = !videotoolbox && Platform.windows && encoders.contains("h264_amf") &&
+            tools.run(EncoderCommand.amfTest(tools.ffmpeg), 20) != null
+        println("stream encoder: " + if (videotoolbox) "h264_videotoolbox" else if (amf) "h264_amf (hardware)" else "libx264 (software)")
         val s = ServerSocket()
         s.reuseAddress = true
         s.bind(InetSocketAddress(port), 16)
@@ -172,7 +214,10 @@ class StreamServer(
         private var encoderIn: OutputStream? = null
         private var dropping = false // encoder-reader thread only
         private var useVideotoolbox = EncoderCommand.useVideotoolbox(videotoolbox, fps)
+        private var useAmf = EncoderCommand.useAmf(amf, fps)
         private var encoderStartedAt = 0L
+        /** The encoder now running has produced output: it has finished starting up. */
+        @Volatile private var encoderSpoke = false
         // stats
         private val rendered = AtomicLong(); private val encoded = AtomicLong(); private val skipped = AtomicLong()
         private val dropped = AtomicLong(); private val renderNs = AtomicLong()
@@ -180,6 +225,10 @@ class StreamServer(
         /** Never reset, unlike [encoded]: the per-report encode fps is taken from it. */
         private val encodedTotal = AtomicLong()
         @Volatile var numbers: StreamNumbers = StreamNumbers(level, 0.0, 0, 0, 0)
+        /** What the device last said about its decoder, if it says anything. */
+        @Volatile private var diag: String? = null
+        /** Reports in a row that showed no frame. */
+        @Volatile private var silentReports = 0
 
         fun start() {
             HostServer.daemon("pw-stream-send") { sendLoop() }
@@ -204,6 +253,8 @@ class StreamServer(
                 while (!closed.get()) {
                     val line = lines.readLine() ?: break
                     val st = StreamQuality.parseStats(line) ?: continue
+                    diag = StreamQuality.parseDiag(line)
+                    if (st[0] == 0 && diag != null) silentReports++ else silentReports = 0
                     val now = System.nanoTime()
                     val total = encodedTotal.get()
                     numbers = DeviceStatsCodec.streamNumbers(level, total - reportEncoded, (now - reportNs) / 1e6, st)
@@ -225,7 +276,8 @@ class StreamServer(
 
         private fun startEncoder() {
             ptsQueue.clear()
-            val p = ProcessBuilder(EncoderCommand.build(tools.ffmpeg, w, h, fps, useVideotoolbox))
+            encoderSpoke = false
+            val p = ProcessBuilder(EncoderCommand.build(tools.ffmpeg, w, h, fps, useVideotoolbox, useAmf))
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start()
             encoder = p
             encoderIn = p.outputStream
@@ -241,10 +293,10 @@ class StreamServer(
             p.destroy()
         }
 
-        /** One render thread per device: frame n is for wall time T0 + n * 1000 / fps, rendered LEAD_MS early. */
+        /** One render thread per device: frame n is for wall time T0 + n * 1000 / fps, rendered leadMs early. */
         private fun renderLoop() {
             val frameMs = 1000.0 / fps
-            var t0 = System.currentTimeMillis() + StreamProtocol.LEAD_MS.toDouble()
+            var t0 = System.currentTimeMillis() + StreamProtocol.leadMs.toDouble()
             var n = 0L
             try {
                 while (!closed.get()) {
@@ -260,24 +312,26 @@ class StreamServer(
                         continue
                     }
                     if (encoder == null || encoder?.isAlive != true) {
-                        if (encoder != null && System.currentTimeMillis() - encoderStartedAt < 3_000 && useVideotoolbox) {
-                            println("stream $name: h264_videotoolbox failed, falling back to libx264")
+                        if (encoder != null && System.currentTimeMillis() - encoderStartedAt < 3_000 && (useVideotoolbox || useAmf)) {
+                            println("stream $name: the hardware encoder failed, falling back to libx264")
                             useVideotoolbox = false
+                            useAmf = false
                         }
                         stopEncoder()
                         startEncoder()
-                        t0 = System.currentTimeMillis() + StreamProtocol.LEAD_MS.toDouble()
+                        primeEncoder(shot, dev, frameMs)
+                        t0 = System.currentTimeMillis() + StreamProtocol.leadMs.toDouble()
                         n = 0
                     }
-                    // the next frame on the grid that is still LEAD_MS in the future; frames we are too late for are skipped
+                    // the next frame on the grid that is still leadMs in the future; frames we are too late for are skipped
                     val now = System.currentTimeMillis()
-                    val due = Math.ceil((now + StreamProtocol.LEAD_MS - t0) / frameMs).toLong()
+                    val due = Math.ceil((now + StreamProtocol.leadMs - t0) / frameMs).toLong()
                     if (due > n) {
                         skipped.addAndGet(due - n)
                         n = due
                     }
                     val wall = t0 + n * frameMs
-                    val sleep = (wall - StreamProtocol.LEAD_MS - System.currentTimeMillis()).toLong()
+                    val sleep = (wall - StreamProtocol.leadMs - System.currentTimeMillis()).toLong()
                     if (sleep > 0) Thread.sleep(sleep)
                     val t = System.nanoTime()
                     renderer.render(scene, shot, dev, wall)
@@ -304,6 +358,34 @@ class StreamServer(
             }
         }
 
+        /**
+         * An encoder takes a while to start (ffmpeg itself, then the hardware encoder: about half a second
+         * here). Frames written meanwhile queue up inside ffmpeg and all come out late, which the device
+         * reports and the quality controller answers by stepping down, which starts another encoder.
+         * So the encoder first gets just two frames (the second pushes the first out of an encoder that
+         * holds one), and the regular frames begin once something has come out. Those two are the
+         * stream's keyframe and the frame after it; they are late, and the device decodes them unseen.
+         */
+        private fun primeEncoder(shot: Scene.Shot, dev: dd.p4u1.photowall.core.Device, frameMs: Double) {
+            val wall = System.currentTimeMillis() + StreamProtocol.leadMs.toDouble()
+            try {
+                for (i in 0 until 2) {
+                    val at = wall + i * frameMs
+                    renderer.render(scene, shot, dev, at)
+                    ints.rewind()
+                    ints.put(renderer.pixels)
+                    ptsQueue.add(Math.round(at))
+                    encoderIn?.write(bytes)
+                    encoderIn?.flush()
+                    rendered.incrementAndGet()
+                }
+            } catch (e: java.io.IOException) {
+                return // the encoder died: the render loop sees that on its next pass
+            }
+            val deadline = System.currentTimeMillis() + PRIME_TIMEOUT_MS
+            while (!encoderSpoke && !closed.get() && encoder?.isAlive == true && System.currentTimeMillis() < deadline) Thread.sleep(3)
+        }
+
         /** Splits the encoder's Annex-B output into access units and stamps them with wall times in frame order. */
         private fun readEncoder(p: Process) {
             val splitter = AccessUnitSplitter { data, key ->
@@ -326,6 +408,7 @@ class StreamServer(
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
+                    if (p === encoder) encoderSpoke = true
                     splitter.feed(buf, 0, n)
                 }
             } catch (e: Exception) {
@@ -361,15 +444,20 @@ class StreamServer(
                 String.format(
                     java.util.Locale.US, "stream %-16s Q%d %dx%d@%d  render %.1f fps (%.1f ms/frame)  encode %.1f fps  skipped %d  dropped %d  %s",
                     name.take(16), level, w, h, fps, r / sec, if (r > 0) ns / 1e6 / r else 0.0, e / sec,
-                    skipped.getAndSet(0), dropped.getAndSet(0), if (useVideotoolbox) "videotoolbox" else "libx264"
+                    skipped.getAndSet(0), dropped.getAndSet(0), if (useAmf) "amf" else if (useVideotoolbox) "videotoolbox" else "libx264"
                 )
             )
+            // A device that shows nothing of its stream says why, as far as it knows.
+            val d = diag
+            if (d != null && silentReports >= 3) println("stream $name shows no frames: $d")
         }
     }
 
     companion object {
         /** About half a second of frames may wait for a slow socket before non-key frames are dropped. */
         private const val SEND_QUEUE = 30
+        /** A starting encoder that has said nothing after this long is no longer waited for. */
+        private const val PRIME_TIMEOUT_MS = 3_000L
         private val POISON = StreamPacket(0, false, ByteArray(0))
     }
 }

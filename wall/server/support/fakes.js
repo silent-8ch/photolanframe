@@ -10,7 +10,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
 
-const IS_VIDEO_URL = /\.(mp4|mov|m4v|webm)(\?|$)/i;
+const IS_VIDEO_URL = /\.(mp4|mov|m4v|webm|mkv)(\?|$)/i;
 
 /** The first bytes of an MP4 file followed by `size` bytes of a recognisable pattern. */
 function makeMp4(size = 1000) {

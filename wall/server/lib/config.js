@@ -13,6 +13,10 @@ Usage: node server.js [options]
   --gif-max <px>      shrink animated GIFs to this longest side (default 720)
   --giphy-key <key>   GIPHY API key            (env GIPHY_API_KEY; or enter it on the page)
   --giphy-base <url>  GIPHY API address        (env PHOTOWALL_GIPHY_BASE, default https://api.giphy.com)
+  --photos-db <file>  photo index database, for random pictures of a photo collection
+                                                (env PHOTOWALL_PHOTOS_DB; remembered in the settings file)
+  --photos-root <dir> the folder the paths in that index start from
+                                                (env PHOTOWALL_PHOTOS_ROOT; remembered too)
   -h, --help          show this help
 `;
 
@@ -26,6 +30,8 @@ const OPTIONS = {
   '--gif-max': 'gifMax',
   '--giphy-key': 'giphyKey',
   '--giphy-base': 'giphyBase',
+  '--photos-db': 'photosDb',
+  '--photos-root': 'photosRoot',
 };
 
 function parsePort(value, what, allowZero) {
@@ -45,6 +51,8 @@ function parseArgs(argv, env = {}) {
   if (env.PHOTOWALL_HOST_PORT) out.hostPort = env.PHOTOWALL_HOST_PORT;
   if (env.GIPHY_API_KEY) out.giphyKey = env.GIPHY_API_KEY;
   if (env.PHOTOWALL_GIPHY_BASE) out.giphyBase = env.PHOTOWALL_GIPHY_BASE;
+  if (env.PHOTOWALL_PHOTOS_DB) out.photosDb = env.PHOTOWALL_PHOTOS_DB;
+  if (env.PHOTOWALL_PHOTOS_ROOT) out.photosRoot = env.PHOTOWALL_PHOTOS_ROOT;
 
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i];

@@ -97,10 +97,52 @@ object CaptureCommand {
 }
 
 /**
+ * The same commands on Windows, where ffmpeg captures with `ddagrab` (Desktop Duplication). Screens
+ * are ddagrab's `output_idx`: 0 is the first monitor of the graphics card, and so on.
+ */
+object WindowsCaptureCommand {
+    /** No more monitors than this are looked for. */
+    const val MAX_SCREENS = 8
+    const val FAILURE_HINT =
+        "Screen capture failed: ffmpeg could not capture that monitor with ddagrab (it needs ffmpeg 6 or newer, " +
+            "and cannot capture while the PC is locked or showing an administrator prompt)"
+
+    /** The whole monitor, or just [region] of it, as bgra frames in system memory. */
+    fun source(display: Int, fps: Int, region: ScreenState? = null): String {
+        val part = if (region == null) "" else ":video_size=${region.w}x${region.h}:offset_x=${region.x}:offset_y=${region.y}"
+        return "ddagrab=output_idx=$display:framerate=$fps:draw_mouse=1$part,hwdownload,format=bgra"
+    }
+
+    /** Live capture of the region as raw bgr0 frames on stdout. */
+    fun capture(ffmpeg: String, s: ScreenState): List<String> {
+        val (ow, oh) = CaptureCommand.outputSize(s)
+        val cmd = ArrayList<String>(listOf(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", source(s.display, s.fps, s)))
+        if (ow != s.w || oh != s.h) cmd.addAll(listOf("-vf", "scale=$ow:$oh"))
+        cmd.addAll(listOf("-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"))
+        return cmd
+    }
+
+    /** One frame of the whole display as a JPEG at most 1600 px wide (for the region picker). */
+    fun screenshot(ffmpeg: String, display: Int, out: String): List<String> = listOf(
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", source(display, 30), "-frames:v", "1",
+        "-vf", "scale='min(${ScreenMath.SHOT_MAX_WIDTH},iw)':-2", "-q:v", "3", "-f", "mjpeg", out
+    )
+
+    /** Grabs one frame to nowhere; its log tells the size of the monitor, and fails when there is no such monitor. */
+    fun probe(ffmpeg: String, display: Int): List<String> = listOf(
+        ffmpeg, "-hide_banner", "-f", "lavfi", "-i", source(display, 30), "-frames:v", "1", "-f", "null", "-"
+    )
+}
+
+/**
  * Screen sharing on the desktop host: knows the screens, takes screenshots for the region picker,
  * and runs one ffmpeg capture whose newest frame is what every device renderer shows.
  */
-class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSupport {
+class DesktopScreens(
+    private val tools: Tools,
+    private val dir: File,
+    private val windows: Boolean = Platform.windows
+) : ScreenSupport {
     /** Set once the host exists; capture failures and learned display sizes are reported through it. */
     var host: HostServer? = null
 
@@ -117,7 +159,23 @@ class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSu
 
     override fun displays(): List<DisplayInfo> = displays
 
+    private val failureHint: String get() = if (windows) WindowsCaptureCommand.FAILURE_HINT else CaptureCommand.PERMISSION_HINT
+
+    private fun probeCommand(display: Int): List<String> =
+        if (windows) WindowsCaptureCommand.probe(tools.ffmpeg, display) else CaptureCommand.probe(tools.ffmpeg, display)
+
     private fun refreshDisplays() {
+        if (windows) {
+            // there is no list to ask for: try each monitor in turn until one is not there
+            val found = ArrayList<DisplayInfo>()
+            for (index in 0 until WindowsCaptureCommand.MAX_SCREENS) {
+                val size = CaptureCommand.parseInputSize(runMerged(probeCommand(index), 15)) ?: break
+                found.add(DisplayInfo(index, size.first, size.second, "Screen ${index + 1}"))
+            }
+            displays = found
+            host?.reclampScreen()
+            return
+        }
         val listing = runMerged(listOf(tools.ffmpeg, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""), 15)
         val screens = CaptureCommand.parseScreens(listing)
         val profile = tools.run(listOf("/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"), 20) ?: ""
@@ -134,7 +192,11 @@ class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSu
         val out = File(dir, "screen-$display.jpg")
         synchronized(out.path.intern()) {
             out.delete()
-            tools.run(CaptureCommand.screenshot(tools.ffmpeg, display, out.path), 15)
+            tools.run(
+                if (windows) WindowsCaptureCommand.screenshot(tools.ffmpeg, display, out.path)
+                else CaptureCommand.screenshot(tools.ffmpeg, display, out.path),
+                15
+            )
             return if (out.isFile && out.length() > 0) out else null
         }
     }
@@ -169,9 +231,9 @@ class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSu
 
     private fun capture(requested: ScreenState, g: Int) {
         // Learn the display's real capture size first; this is also where a missing permission shows.
-        val size = CaptureCommand.parseInputSize(runMerged(CaptureCommand.probe(tools.ffmpeg, requested.display), 15))
+        val size = CaptureCommand.parseInputSize(runMerged(probeCommand(requested.display), 15))
         if (size == null) {
-            fail(g, CaptureCommand.PERMISSION_HINT)
+            fail(g, failureHint)
             return
         }
         val known = displays.firstOrNull { it.index == requested.display }
@@ -187,7 +249,7 @@ class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSu
         val p: Process
         synchronized(lock) {
             if (g != gen) return
-            p = ProcessBuilder(CaptureCommand.capture(tools.ffmpeg, s)).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            p = ProcessBuilder(if (windows) WindowsCaptureCommand.capture(tools.ffmpeg, s) else CaptureCommand.capture(tools.ffmpeg, s)).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             p.outputStream.close()
             process = p
         }
@@ -220,7 +282,7 @@ class DesktopScreens(private val tools: Tools, private val dir: File) : ScreenSu
             p.destroyForcibly()
         }
         val current = synchronized(lock) { g == gen }
-        if (current) fail(g, if (n == 0) CaptureCommand.PERMISSION_HINT else "Screen capture stopped unexpectedly")
+        if (current) fail(g, if (n == 0) failureHint else "Screen capture stopped unexpectedly")
     }
 
     fun close() {

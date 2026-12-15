@@ -265,8 +265,24 @@
           <option value="folder">Folder on this Mac</option>
           <option value="giphy">GIPHY</option>
           <option value="both">Folder + GIPHY</option>
+          <option value="photos" class="needsPhotos">Photo library (random)</option>
+          <option value="folder+photos" class="needsPhotos">Folder + photo library</option>
+          <option value="all" class="needsPhotos">Folder + GIPHY + photo library</option>
         </select>
         <span class="attribution" id="giphyAttr" hidden>Powered by GIPHY</span>
+      </div>
+      <div id="photosBox" hidden>
+        <div class="row">
+          <label class="field">From the library
+            <select id="photosKinds">
+              <option value="both">Photos and videos</option>
+              <option value="mostly-videos">Mostly videos</option>
+              <option value="photos">Photos only</option>
+              <option value="videos">Videos only</option>
+            </select>
+          </label>
+        </div>
+        <div class="note" id="photosStatus" style="margin-top:10px"></div>
       </div>
       <div id="giphyBox" hidden>
         <div class="row">
@@ -430,7 +446,7 @@
       <span class="hint" id="uploadHint">Drop pictures anywhere, or</span>
       <label class="btn primary" for="file" id="addBtn" tabindex="0" role="button">Add pictures</label>
       <input id="file" type="file" multiple hidden
-        accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.mp4,.mov,.m4v,.webm">
+        accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,video/mp4,video/quicktime,video/webm,video/x-matroska,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.mp4,.mov,.m4v,.webm,.mkv">
     </div>
   </div>
   <div class="grid" id="grid"></div>
@@ -635,13 +651,14 @@
           cap.textContent = p.title;
           cap.title = p.title;
           tile.append(pick, badge);
-          if (p.kind === 'folder') {
+          if (p.kind === 'folder' || p.kind === 'photos') {
             const del = document.createElement('button');
             del.type = 'button';
             del.className = 'del';
             del.textContent = '×';
-            del.title = 'Delete ' + p.title;
-            del.setAttribute('aria-label', 'Delete ' + p.title);
+            const verb = p.kind === 'photos' ? 'Take away ' : 'Delete ';
+            del.title = verb + p.title;
+            del.setAttribute('aria-label', verb + p.title);
             tile.append(del);
             if (p.video) {
               const play = document.createElement('span');
@@ -707,9 +724,20 @@
 
   function renderSource() {
     const g = st.giphy;
-    const usesGiphy = st.source !== 'folder';
+    const usesGiphy = ['giphy', 'both', 'all'].includes(st.source);
+    const usesPhotos = ['photos', 'folder+photos', 'all'].includes(st.source);
     const idle = (el) => document.activeElement !== el;
+    const ph = st.photos || { configured: false, kinds: 'both', error: null };
+    // The photo library can only be chosen when the server was started with one.
+    for (const o of document.querySelectorAll('#source .needsPhotos')) o.hidden = o.disabled = !ph.configured && o.value !== st.source;
     if (idle($('source'))) $('source').value = st.source;
+    $('photosBox').hidden = !usesPhotos;
+    if (idle($('photosKinds'))) $('photosKinds').value = ph.kinds;
+    const pstatus = $('photosStatus');
+    pstatus.textContent = !ph.configured
+      ? 'No photo library: start the server with --photos-db and --photos-root.'
+      : ph.error || 'A few random ones at a time; each is swapped for a new one after it was shown.';
+    pstatus.classList.toggle('bad', !ph.configured || !!ph.error);
     $('giphyBox').hidden = !usesGiphy;
     $('giphyAttr').hidden = !usesGiphy;
     if (idle($('gq'))) $('gq').value = g.query;
@@ -815,7 +843,8 @@
     if (!tile) return;
     const key = tile.dataset.key;
     if (ev.target.closest('.del')) {
-      if (confirm('Delete "' + key + '" from the picture folder?')) call('DELETE', '/api/pictures/' + enc(key));
+      // One from the photo library is only taken off the list: its file stays where it is.
+      if (tile.dataset.kind === 'photos' || confirm('Delete "' + key + '" from the picture folder?')) call('DELETE', '/api/pictures/' + enc(key));
     } else if (ev.target.closest('.pick')) {
       call('POST', '/api/show', { key });
     }
@@ -826,6 +855,7 @@
   });
 
   $('source').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/settings', { source: ev.target.value }); });
+  $('photosKinds').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/settings', { photosKinds: ev.target.value }); });
   $('grating').addEventListener('change', (ev) => { ev.target.blur(); call('POST', '/api/settings', { giphyRating: ev.target.value }); });
   $('gq').addEventListener('change', (ev) => call('POST', '/api/settings', { giphyQuery: ev.target.value }));
   $('gq').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.target.blur(); });
@@ -933,7 +963,7 @@
     for (const f of files) {
       hint.textContent = 'Uploading ' + (done + 1) + ' of ' + files.length + '…';
       done++;
-      const limit = /\.(mp4|mov|m4v|webm)$/i.test(f.name) && st ? st.limits.maxVideoBytes : max;
+      const limit = /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name) && st ? st.limits.maxVideoBytes : max;
       if (f.size > limit) {
         problems.push(f.name + ': larger than ' + Math.round(limit / 1048576) + ' MB');
         continue;

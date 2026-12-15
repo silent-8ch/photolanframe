@@ -4,3 +4,5 @@ state.json
 state.json.tmp
 .cache/
 node_modules/
+feed.log
+feed.log.err

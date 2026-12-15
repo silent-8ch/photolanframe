@@ -29,7 +29,7 @@ class ChimesTest {
 
     @Test fun quarterOne() {
         val n = Chimes.notes(1)
-        assertEquals(16, n.size)
+        assertEquals(4, n.size)
         assertEquals(listOf(0, 1, 2, 3), bells(n))
         assertEquals(listOf(0L, 750L, 1500L, 2250L), times(n))
     }
@@ -51,76 +51,61 @@ class ChimesTest {
     @Test fun quarterFourWithoutStrikes() {
         val n = Chimes.notes(4)
         assertEquals(listOf(2, 0, 1, 3, 2, 1, 0, 2, 0, 2, 1, 3, 3, 1, 0, 2), bells(n))
-        assertEquals(64, n.size)
+        assertEquals(16, n.size)
         assertTrue(n.none { it.hour })
         assertEquals(11250L, times(n)[12])
         assertEquals(13500L, n.last().t)
     }
 
-    // ---------------------------------------------------------------- the harmony
+    // ---------------------------------------------------------------- melody only
 
-    private val gs4 = 415.30; private val fs4 = 369.99; private val e4 = 329.63; private val b3 = 246.94
-    private val e2 = 329.63; private val b2 = 246.94; private val a4 = 440.00; private val ds4 = 311.13
-    private val cs4 = 277.18
+    private val e4 = 329.63
 
-    /** The spec's table: (melody Hz, last in change) -> voices 0–3. */
-    private fun expectedChord(melody: Double, last: Boolean): List<Double> = when (melody) {
-        gs4 -> listOf(gs4, e2, b3, e4)
-        fs4 -> listOf(fs4, b2, ds4, b3)
-        e4 -> if (last) listOf(e4, e2, gs4, b3) else listOf(e4, a4, cs4, a4)
-        b3 -> if (last) listOf(b3, b2, fs4, ds4) else listOf(b3, e2, gs4, e4)
-        else -> throw AssertionError("not a melody note: $melody")
+    @Test fun onlyTheMelodyBellsAreEverPlayed() {
+        val allowed = Chimes.MELODY_HZ.toSet()
+        for (voices in 1..4) {
+            for (q in 1..4) assertTrue("quarter $q", Chimes.notes(q, 0, voices).all { it.hz in allowed })
+            for (h in 1..12) assertTrue("hour $h", Chimes.hourNotes(h, voices).all { it.hz in allowed })
+        }
+        assertTrue(Chimes.HOUR_HZ in allowed)
     }
 
-    @Test fun chordTable() {
-        assertEquals(listOf(gs4, e2, b3, e4), Chimes.chord(0, false).toList())
-        assertEquals(listOf(gs4, e2, b3, e4), Chimes.chord(0, true).toList())
-        assertEquals(listOf(fs4, b2, ds4, b3), Chimes.chord(1, false).toList())
-        assertEquals(listOf(fs4, b2, ds4, b3), Chimes.chord(1, true).toList())
-        assertEquals(listOf(e4, e2, gs4, b3), Chimes.chord(2, true).toList())
-        assertEquals(listOf(e4, a4, cs4, a4), Chimes.chord(2, false).toList())
-        assertEquals(listOf(b3, b2, fs4, ds4), Chimes.chord(3, true).toList())
-        assertEquals(listOf(b3, e2, gs4, e4), Chimes.chord(3, false).toList())
+    @Test fun everyVoiceRingsTheSameBell() {
+        for (voices in 1..4) for (q in 1..4) {
+            val one = Chimes.notes(q)
+            val n = Chimes.notes(q, 0, voices)
+            assertEquals(one.size * voices, n.size)
+            for ((k, m) in one.withIndex()) {
+                val group = n.subList(k * voices, (k + 1) * voices)
+                assertEquals("q$q note $k voices", (0 until voices).toList(), group.map { it.voice })
+                assertTrue(group.all { it.hz == m.hz && it.t == m.t && !it.hour })
+            }
+        }
+        assertEquals(Chimes.notes(2, 0, 4), Chimes.notes(2, 0, 9))
+        assertEquals(Chimes.notes(2), Chimes.notes(2, 0, 0))
     }
 
-    @Test fun noNoteIsBelowB3() {
-        for (bell in 0..3) for (last in listOf(false, true)) assertTrue(Chimes.chord(bell, last).all { it >= 246.94 })
-        assertTrue(Chimes.HOUR_CHORD.all { it >= 246.94 })
-        for (q in 1..4) assertTrue("quarter $q", Chimes.notes(q).all { it.hz >= 246.94 })
-        for (h in 1..12) assertTrue("hour $h", Chimes.hourNotes(h).all { it.hz >= 246.94 })
-        for (h in 0..23) for (q in 1..4) assertTrue(Chimes.notesFor(ChimeBoundary(0, q, h)).all { it.hz >= 246.94 })
-    }
-
-    @Test fun everyMelodyNoteIsAFourVoiceChordInEveryQuarter() {
-        val changes = listOf(listOf(1), listOf(2, 3), listOf(4, 5, 1), listOf(2, 3, 4, 5))
-        for (q in 1..4) {
-            val n = Chimes.notes(q)
-            val melody = changes[q - 1].flatMap { c -> Chimes.CHANGES[c - 1].toList().mapIndexed { i, bell -> bell to (i == 3) } }
-            assertEquals(melody.size * 4, n.size)
-            for ((k, mb) in melody.withIndex()) {
-                val chord = n.subList(k * 4, k * 4 + 4)
-                assertEquals("q$q note $k voices", listOf(0, 1, 2, 3), chord.map { it.voice })
-                assertEquals("q$q note $k same t", 1, chord.map { it.t }.toSet().size)
-                assertTrue(chord.none { it.hour })
-                val (bell, last) = mb
-                assertEquals("q$q note $k", expectedChord(Chimes.MELODY_HZ[bell], last), chord.map { it.hz })
+    @Test fun voicesForPlayers() {
+        assertEquals(listOf(1, 1, 2, 3, 4, 4, 4), listOf(0, 1, 2, 3, 4, 5, 20).map { Chimes.voicesFor(it) })
+        // one device never plays the same note twice at once, however many players there are
+        for (count in 1..9) {
+            val devs = (1..count).map { device("p$it", it) }
+            val e = Chimes.now(0L, 0, ChimeSettings(), devs)!!
+            for (p in e.players) {
+                val mine = Chimes.notesOf(e, p)
+                assertEquals("$count players, $p", 16 + 12, mine.size)
+                assertEquals(mine.size, mine.map { it.t }.toSet().size)
             }
         }
     }
 
-    @Test fun hourStrikesAreAnEMajorChord() {
+    @Test fun hourStrikesAreTheE4Bell() {
         val three = Chimes.hourNotes(3)
-        assertEquals(64 + 3 * 4, three.size)
-        val strikes = three.drop(64)
-        assertTrue(strikes.all { it.hour })
-        for (k in 0 until 3) {
-            val chord = strikes.subList(k * 4, k * 4 + 4)
-            assertEquals(listOf(0, 1, 2, 3), chord.map { it.voice })
-            assertEquals(listOf(e4, e2, gs4, b3), chord.map { it.hz })
-            assertEquals(1, chord.map { it.t }.toSet().size)
-        }
+        assertEquals(16 + 3, three.size)
+        val strikes = three.drop(16)
+        assertTrue(strikes.all { it.hour && it.hz == e4 && it.voice == 0 })
         assertEquals(listOf(16500L, 19000L, 21500L), times(strikes))
-        val twelve = Chimes.hourNotes(12)
+        val twelve = Chimes.hourNotes(12, 4)
         assertEquals(12, strikes(twelve).size)
         assertEquals(48, twelve.count { it.hour })
         assertEquals(16500L + 11 * 2500L, twelve.last().t)
@@ -228,7 +213,7 @@ class ChimesTest {
         val e = Chimes.now(now, 60, ChimeSettings(), listOf(device("a", 1)))!!
         assertEquals(now + 1500, e.at)
         assertEquals(2, strikes(e.notes).size) // local 14:37 -> 2 o'clock
-        assertEquals(64, e.notes.count { !it.hour })
+        assertEquals(16, e.notes.count { !it.hour })
         assertNull(Chimes.now(now, 60, ChimeSettings(), emptyList()))
         // late at night and with chimes off it still plays
         assertNotNull(Chimes.now(utc(23, 0), 60, ChimeSettings(on = false), listOf(device("a", 1))))
@@ -261,14 +246,14 @@ class ChimesTest {
     }
 
     @Test fun notesOfEachPlayer() {
-        val notes = Chimes.hourNotes(2)
+        val notes = Chimes.hourNotes(2, 4)
         fun voice(vararg v: Int) = notes.filter { it.voice in v.toSet() }
         val e3 = ChimeEvent(1000, 0.6, listOf("a", "b", "c"), notes)
         assertEquals(voice(0, 3), Chimes.notesOf(e3, "a"))
         assertEquals(voice(1), Chimes.notesOf(e3, "b"))
         assertEquals(voice(2), Chimes.notesOf(e3, "c"))
         assertTrue(Chimes.notesOf(e3, "x").isEmpty())
-        // every chord is played whole: each t has all four voices across the players
+        // nothing is left out: every voice of every note has a player
         val all = listOf("a", "b", "c").flatMap { Chimes.notesOf(e3, it) }
         assertEquals(notes.size, all.size)
         val e6 = ChimeEvent(1000, 0.6, listOf("a", "b", "c", "d", "e", "f"), notes)
@@ -410,7 +395,7 @@ class ChimesTest {
     }
 
     @Test fun eventRoundTrip() {
-        val e = ChimeEvent(1_796_340_600_000L, 0.6, listOf("a", "b"), Chimes.hourNotes(12))
+        val e = ChimeEvent(1_796_340_600_000L, 0.6, listOf("a", "b"), Chimes.hourNotes(12, 4))
         val line = Chimes.encodeEvent(e)
         val o = JSONObject(line)
         assertEquals("chime", o.getString("type"))

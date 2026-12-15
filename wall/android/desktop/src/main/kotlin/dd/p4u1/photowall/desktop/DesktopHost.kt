@@ -10,8 +10,9 @@ import java.net.NetworkInterface
 import kotlin.system.exitProcess
 
 /**
- * Runs the Photo Wall host on this computer: the same host code as the Android app, with a
- * desktop image processor and the service advertised through macOS `dns-sd`.
+ * Runs the Photo Wall host on this computer (a Mac or a Windows PC): the same host code as the
+ * Android app, with a desktop image processor and the service advertised through `dns-sd`
+ * (part of macOS; on Windows it comes with Apple's Bonjour).
  *
  * Usage: photowall-host [--data <dir>] [--control-port N] [--image-port N] [--stream-port N]
  *                       [--web-port N] [--no-web] [--no-mdns] [--no-stream] [--no-audio]
@@ -29,6 +30,7 @@ object DesktopHost {
         var encoder = "videotoolbox"
         var webPort = WebFrameProtocol.PORT
         var web = true
+        var leadMs = DEFAULT_LEAD_MS
         var i = 0
         while (i < args.size) {
             when (args[i]) {
@@ -42,14 +44,18 @@ object DesktopHost {
                 "--stream-port" -> streamPort = args.getOrNull(++i)?.toIntOrNull() ?: usage()
                 "--web-port" -> webPort = args.getOrNull(++i)?.toIntOrNull() ?: usage()
                 "--no-web" -> web = false
+                "--lead" -> leadMs = args.getOrNull(++i)?.toLongOrNull()
+                    ?.takeIf { it in StreamProtocol.MIN_LEAD_MS..StreamProtocol.MAX_LEAD_MS } ?: usage()
                 else -> usage()
             }
             i++
         }
         dataDir = dataDir.absoluteFile
+        Platform.preciseSleeps()
+        StreamProtocol.leadMs = leadMs
         val tools = Tools(audio = audio)
         if (streaming && !tools.haveFfmpeg) {
-            System.err.println("ffmpeg not found at ${tools.ffmpeg}: streaming and videos are off, devices render locally.")
+            System.err.println("ffmpeg not found (looked in PHOTOWALL_FFMPEG_DIR, the PATH and ${tools.ffmpeg}): streaming and videos are off, devices render locally.")
             streaming = false
         }
         val screens = if (streaming) DesktopScreens(tools, dataDir.also { it.mkdirs() }) else null
@@ -123,10 +129,16 @@ object DesktopHost {
         }
     }
 
+    /**
+     * How far ahead of wall time the streams are rendered unless `--lead` says otherwise. More than the
+     * protocol's 250 ms: frames on slow Wi-Fi often take 200-500 ms to arrive and would be shown late.
+     */
+    private const val DEFAULT_LEAD_MS = 600L
+
     private fun usage(): Nothing {
         System.err.println("usage: photowall-host [--data <dir>] [--control-port N] [--image-port N] [--stream-port N]\n" +
             "                      [--web-port N] [--no-web] [--no-mdns] [--no-stream] [--no-audio]\n" +
-            "                      [--encoder videotoolbox|x264]")
+            "                      [--encoder videotoolbox|x264] [--lead <ms, 100-2000, default $DEFAULT_LEAD_MS>]")
         exitProcess(2)
     }
 

@@ -65,7 +65,7 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
                 // same picture with a shifted image.at (seekVideo): no reload, no transition
                 val cur = current
                 if (cur != null && cur.info.rev == img.rev && cur.info.at != img.at) {
-                    if (cur is VideoPic) cur.reseek(img, System.currentTimeMillis().toDouble() + StreamProtocol.LEAD_MS)
+                    if (cur is VideoPic) cur.reseek(img, System.currentTimeMillis().toDouble() + StreamProtocol.leadMs)
                     else cur.info = img
                 }
             } else {
@@ -96,7 +96,7 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
         val now = System.currentTimeMillis().toDouble()
         val pic: Pic? = try {
             when {
-                img.isVideo -> VideoPic(img, server.videoFileFor(img), tools, now + StreamProtocol.LEAD_MS)
+                img.isVideo -> VideoPic(img, server.videoFileFor(img), tools, now + StreamProtocol.leadMs)
                 img.isGif -> GifPic(img, server.imageFileFor(img))
                 else -> StillPic(img, server.imageFileFor(img))
             }
@@ -120,7 +120,7 @@ class Scene(private val tools: Tools, private val screens: DesktopScreens? = nul
             current = pic
             (pic as? VideoPic)?.setAudio(shot?.state?.audio ?: server.snapshot().audio)
             // start = image.at, or the moment the picture finished loading if that is later
-            transitionStartMs = maxOf(img.at.toDouble(), System.currentTimeMillis().toDouble() + StreamProtocol.LEAD_MS)
+            transitionStartMs = maxOf(img.at.toDouble(), System.currentTimeMillis().toDouble() + StreamProtocol.leadMs)
         }
     }
 

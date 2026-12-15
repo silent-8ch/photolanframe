@@ -278,7 +278,8 @@ class DeviceRenderer(val width: Int, val height: Int) {
         val maxU = ((f.w - 1).toLong() shl 16) - 1
         val maxV = ((f.h - 1).toLong() shl 16) - 1
         val dst = pixels
-        for (y in 0 until height) {
+        bands { from, to ->
+        for (y in from until to) {
             val v = (((y + 0.5 - height / 2.0) * s + f.h / 2.0 - 0.5) * 65536).toLong()
             val vv = if (v < 0) 0 else if (v > maxV) maxV else v
             val row = (vv shr 16).toInt() * sw
@@ -294,6 +295,7 @@ class DeviceRenderer(val width: Int, val height: Int) {
                 o++
                 u += du
             }
+        }
         }
     }
 
@@ -347,7 +349,10 @@ class DeviceRenderer(val width: Int, val height: Int) {
         val maxU = ((f.w - 1).toLong() shl 16) - 1
         val maxV = ((f.h - 1).toLong() shl 16) - 1
         val dst = pixels
-        for (y in 0 until height) {
+        val feather = circleF
+        val last = (width - 1).toLong()
+        bands { from, to ->
+        for (y in from until to) {
             val dy = y + 0.5 - by
             val dx0 = 0.5 - bx
             var u = ((u0 + (dx0 * c + dy * s) * sx - 0.5) * 65536).toLong()
@@ -355,13 +360,31 @@ class DeviceRenderer(val width: Int, val height: Int) {
             var o = y * width
             val rowA = if (rowMask != null) rowMask[y] else alpha
             val cdy2 = dy * dy
+            // The usual row: opaque, and inside the source from end to end (u and v are linear in x,
+            // so the two ends tell). Nothing to clamp or blend then.
+            val uEnd = u + dudx * last
+            val vEnd = v + dvdx * last
+            if (rowA == 256 && columns == null && !round &&
+                u >= 0 && u <= maxU && uEnd >= 0 && uEnd <= maxU && v >= 0 && v <= maxV && vEnd >= 0 && vEnd <= maxV
+            ) {
+                for (x in 0 until width) {
+                    val p = (v shr 16).toInt() * sw + (u shr 16).toInt()
+                    val fxp = (u.toInt() and 0xFFFF) ushr 8
+                    val fyp = (v.toInt() and 0xFFFF) ushr 8
+                    dst[o] = mix(mix(src[p], src[p + 1], fxp), mix(src[p + sw], src[p + sw + 1], fxp), fyp)
+                    o++
+                    u += dudx
+                    v += dvdx
+                }
+                continue
+            }
             for (x in 0 until width) {
                 val a = if (columns != null) {
                     columns[x]
                 } else if (round) {
                     val cdx = x + 0.5 - ccx
                     val d2 = cdx * cdx + cdy2
-                    if (d2 <= inner2) 256 else if (d2 >= outer2) 0 else ((inner - Math.sqrt(d2)) / circleF * 256 + 256).toInt().coerceIn(0, 256)
+                    if (d2 <= inner2) 256 else if (d2 >= outer2) 0 else ((inner - Math.sqrt(d2)) / feather * 256 + 256).toInt().coerceIn(0, 256)
                 } else {
                     rowA
                 }
@@ -382,6 +405,26 @@ class DeviceRenderer(val width: Int, val height: Int) {
                 v += dvdx
             }
         }
+        }
+    }
+
+    /**
+     * Runs [body] over all the rows, as a few bands side by side on other cores: a frame of a big
+     * screen takes too long on one. The bands write to different rows, and [body] must only read
+     * anything else. Small screens are done right here.
+     */
+    private inline fun bands(crossinline body: (from: Int, to: Int) -> Unit) {
+        if (width.toLong() * height < BAND_MIN_PIXELS) {
+            body(0, height)
+            return
+        }
+        val tasks = ArrayList<java.util.concurrent.Callable<Unit>>(BANDS)
+        for (i in 0 until BANDS) {
+            val from = height * i / BANDS
+            val to = height * (i + 1) / BANDS
+            tasks.add(java.util.concurrent.Callable { body(from, to) })
+        }
+        for (f in POOL.invokeAll(tasks)) f.get()
     }
 
     /**
@@ -536,6 +579,11 @@ class DeviceRenderer(val width: Int, val height: Int) {
 
     companion object {
         private const val IDLE_STEP = 8
+        /** A picture is resampled in this many bands at once, when the screen has enough pixels to be worth it. */
+        private const val BANDS = 4
+        private const val BAND_MIN_PIXELS = 200_000L
+        /** Shared by all the devices' render threads (daemon threads). */
+        private val POOL = java.util.concurrent.ForkJoinPool(maxOf(2, Runtime.getRuntime().availableProcessors() - 2))
         private val BALL = Color(BallPhysics.COLOR)
         private val BALL_HIGHLIGHT = Color(0xFFF3C4)
         private val CLOCK_PLATE = Color(0f, 0f, 0f, ClockFace.PLATE_ALPHA.toFloat())

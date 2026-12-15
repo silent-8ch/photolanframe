@@ -406,7 +406,64 @@ final class StreamDecoderTests: XCTestCase {
     }
 }
 
+final class StreamSkewTests: XCTestCase {
+    func testAPlausibleClockIsNeverShifted() {
+        var skew = StreamSkew()
+        for i in 0..<100 {
+            XCTAssertFalse(skew.update(aheadMs: Double(i % 7) * 400 - 300, now: Double(i)))
+        }
+        XCTAssertEqual(skew.skewMs, 0)
+    }
+
+    func testPacketsFarAheadForThreeSecondsAreShifted() {
+        var skew = StreamSkew()
+        XCTAssertFalse(skew.update(aheadMs: 12_000, now: 100))
+        XCTAssertFalse(skew.update(aheadMs: 12_000, now: 102.9))
+        XCTAssertEqual(skew.skewMs, 0)
+        // A plausible moment in between starts the wait again.
+        XCTAssertFalse(skew.update(aheadMs: 500, now: 103))
+        XCTAssertFalse(skew.update(aheadMs: 12_000, now: 104))
+        XCTAssertFalse(skew.update(aheadMs: 12_000, now: 106.9))
+        XCTAssertTrue(skew.update(aheadMs: 12_000, now: 107))
+        // The newest packet is now 400 ms ahead.
+        XCTAssertEqual(skew.skewMs, 11_600)
+        // Jitter does not move it.
+        XCTAssertFalse(skew.update(aheadMs: 12_900, now: 108))
+        XCTAssertFalse(skew.update(aheadMs: 11_200, now: 109))
+        XCTAssertEqual(skew.skewMs, 11_600)
+        // Drift does.
+        XCTAssertTrue(skew.update(aheadMs: 13_200, now: 110))
+        XCTAssertEqual(skew.skewMs, 12_800)
+        XCTAssertTrue(skew.update(aheadMs: 12_200, now: 111))
+        XCTAssertEqual(skew.skewMs, 11_800)
+    }
+
+    func testTheShiftEndsWhenTheClockIsRightAgain() {
+        var skew = StreamSkew()
+        _ = skew.update(aheadMs: 9_000, now: 0)
+        XCTAssertTrue(skew.update(aheadMs: 9_000, now: 3))
+        XCTAssertTrue(skew.update(aheadMs: 600, now: 4))
+        XCTAssertEqual(skew.skewMs, 0)
+        XCTAssertFalse(skew.update(aheadMs: 600, now: 5))
+        skew = StreamSkew()
+        _ = skew.update(aheadMs: 9_000, now: 0)
+        _ = skew.update(aheadMs: 9_000, now: 3)
+        skew.reset()
+        XCTAssertEqual(skew, StreamSkew())
+        XCTAssertFalse(skew.update(aheadMs: .nan, now: 1))
+    }
+}
+
 final class StreamStatsTests: XCTestCase {
+    func testStatsLineWithDiag() {
+        let line = StreamStats(shown: 1, late: 0, dropped: 0, queue: 2, diag: "dec 5 err 0 \"x\"\\\n ahead -12 off 3.5").line()
+        XCTAssertEqual(line.last, 0x0A)
+        let o = (try? JSONSerialization.jsonObject(with: line.dropLast(), options: [])) as? [String: Any]
+        XCTAssertEqual(o?["diag"] as? String, "dec 5 err 0 x ahead -12 off 3.5")
+        XCTAssertEqual(o?["queue"] as? Int, 2)
+        XCTAssertEqual(StreamStats.plain(String(repeating: "a", count: 500)).count, 160)
+    }
+
     func testStatsLine() {
         let line = StreamStats(shown: 58, late: 3, dropped: 2, queue: 7).line()
         XCTAssertEqual(String(decoding: line, as: UTF8.self), "{\"type\":\"streamStats\",\"shown\":58,\"late\":3,\"dropped\":2,\"queue\":7}\n")

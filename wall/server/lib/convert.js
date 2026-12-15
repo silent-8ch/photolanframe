@@ -5,6 +5,7 @@
 // JPEG or PNG (sips). Tools are spawned with argument arrays and timeouts.
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { gifInfo } = require('./imageinfo');
 
@@ -13,11 +14,23 @@ const GIF_LIMITS = { bytes: 20 * 1024 * 1024, side: 2048, pixelFrames: 60000000 
 
 const FFMPEG_CANDIDATES = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
 
-function findFfmpeg() {
-  for (const p of FFMPEG_CANDIDATES) {
+/** The tool's file name on this system: `ffmpeg` -> `ffmpeg.exe` on Windows. */
+function exeName(name, platform = process.platform) {
+  return platform === 'win32' ? `${name}.exe` : name;
+}
+
+/** The usual Mac / Linux places first, then every directory on the PATH (which is how Windows finds it). */
+function findFfmpeg({ platform = process.platform, env = process.env } = {}) {
+  const win = platform === 'win32';
+  const onPath = String(env.PATH || env.Path || '')
+    .split(win ? ';' : ':')
+    .map((d) => d.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean)
+    .map((d) => (win ? path.win32 : path.posix).join(d, exeName('ffmpeg', platform)));
+  for (const p of [...(win ? [] : FFMPEG_CANDIDATES), ...onPath]) {
     try {
       fs.accessSync(p, fs.constants.X_OK);
-      return p;
+      if (fs.statSync(p).isFile()) return p;
     } catch {}
   }
   return null;
@@ -183,6 +196,37 @@ function sipsStillArgs(input, output, format) {
     : ['-s', 'format', 'jpeg', '-s', 'formatOptions', '90', input, '--out', output];
 }
 
+/**
+ * The ffmpeg arguments that do what the given sips arguments ask for (Windows has no sips):
+ * format jpeg/png, `formatOptions` quality, `-Z` longest side, input, `--out` output.
+ * The output format follows the output file's extension.
+ */
+function sipsToFfmpegArgs(args) {
+  let quality = 90;
+  let side = 0;
+  let output = null;
+  let png = false;
+  const inputs = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-s') {
+      const key = args[++i];
+      const value = args[++i];
+      if (key === 'format') png = value === 'png';
+      else if (key === 'formatOptions') quality = Number(value) || quality;
+    } else if (a === '-Z') side = Number(args[++i]) || 0;
+    else if (a === '--out') output = args[++i];
+    else inputs.push(a);
+  }
+  const out = ['-v', 'error', '-y', '-protocol_whitelist', 'file', '-i', inputs[0]];
+  if (side > 0) out.push('-vf', `scale=w='if(gt(iw,ih),${side},-2)':h='if(gt(iw,ih),-2,${side})'`);
+  out.push('-frames:v', '1', '-update', '1');
+  // ffmpeg's JPEG scale runs from 2 (best) to 31: 90 -> 3, 75 -> 6
+  if (!png) out.push('-q:v', String(Math.max(2, Math.min(31, Math.round((100 - quality) / 4.5) + 1))), '-pix_fmt', 'yuvj420p');
+  out.push(output);
+  return out;
+}
+
 module.exports = {
   DEFAULT_GIF_MAX,
   GIF_LIMITS,
@@ -194,6 +238,8 @@ module.exports = {
   findFfmpeg,
   fitsGifLimits,
   gifTarget,
+  exeName,
   sipsStillArgs,
+  sipsToFfmpegArgs,
   toolRunner,
 };

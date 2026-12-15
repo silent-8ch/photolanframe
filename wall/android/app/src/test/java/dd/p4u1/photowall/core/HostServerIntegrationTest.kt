@@ -1382,8 +1382,8 @@ class HostServerIntegrationTest {
         assertEquals(0.6, e.volume, 0.0)
         val hour = Chimes.hour12(Chimes.localHour(e.at - 1500, java.util.TimeZone.getDefault().getOffset(e.at) / 60_000))
         assertEquals(Chimes.hourNotes(hour), e.notes)
-        assertEquals(64 + hour * 4, e.notes.size)
-        assertEquals(hour * 4, e.notes.count { it.hour })
+        assertEquals(16 + hour, e.notes.size)
+        assertEquals(hour, e.notes.count { it.hour })
         // the wire form carries the v5 note fields
         val n0 = chimes[0].getJSONArray("notes").getJSONObject(0)
         assertEquals(setOf("voice", "hz", "t", "hour"), n0.keys().asSequence().toSet())
@@ -1411,8 +1411,8 @@ class HostServerIntegrationTest {
         client.send(Protocol.chimeNow())
         val e = got.poll(5, TimeUnit.SECONDS)!!
         assertEquals(listOf("droid"), e.players)
-        assertEquals(Chimes.notesOf(e, "droid"), e.notes) // the only player plays all four voices
-        assertEquals(setOf(0, 1, 2, 3), e.notes.map { it.voice }.toSet())
+        assertEquals(Chimes.notesOf(e, "droid"), e.notes) // the only player plays every note, once
+        assertEquals(setOf(0), e.notes.map { it.voice }.toSet())
     }
 
     @Test fun hostChimesAutomaticallyAtTheQuarterBoundary() {
@@ -1436,8 +1436,8 @@ class HostServerIntegrationTest {
         val e = Chimes.decodeEvent(o)!!
         assertEquals(boundary, e.at)
         assertEquals(Chimes.notes(1), e.notes)
-        assertEquals(16, e.notes.size)
-        assertEquals(listOf(415.30, 329.63, 246.94, 329.63), e.notes.take(4).map { it.hz })
+        assertEquals(4, e.notes.size)
+        assertEquals(listOf(415.30, 369.99, 329.63, 246.94), e.notes.map { it.hz })
         assertEquals(0.5, e.volume, 0.0)
         assertEquals(listOf("phone"), e.players)
         // broadcast about 1500 ms ahead of `at`

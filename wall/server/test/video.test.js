@@ -11,8 +11,8 @@ const { Slideshow } = require('../lib/slideshow');
 const { FakeHost, fakeTimers, makeMp4, makePng, request, tmpDir, waitFor } = require('../support/fakes');
 
 test('video files are recognised by extension and by their first bytes', () => {
-  for (const n of ['a.mp4', 'a.MOV', 'clip.m4v', 'x.webm']) assert.ok(isVideo(n), n);
-  for (const n of ['a.png', 'a.gif', 'a.avi', 'a.mkv', 'mp4', 'a.mp4.txt']) assert.ok(!isVideo(n), n);
+  for (const n of ['a.mp4', 'a.MOV', 'clip.m4v', 'x.webm', 'film.MKV']) assert.ok(isVideo(n), n);
+  for (const n of ['a.png', 'a.gif', 'a.avi', 'mp4', 'a.mp4.txt']) assert.ok(!isVideo(n), n);
   assert.equal(contentTypeFor('a.mp4'), 'video/mp4');
   assert.equal(contentTypeFor('a.MOV'), 'video/quicktime');
   assert.equal(contentTypeFor('a.m4v'), 'video/x-m4v');
@@ -30,6 +30,9 @@ test('video files are recognised by extension and by their first bytes', () => {
   assert.ok(looksLikeImage(mov, 'a.mov'));
   assert.ok(looksLikeImage(oldMov, 'a.mov'));
   assert.ok(looksLikeImage(webm, 'a.webm'));
+  assert.ok(looksLikeImage(webm, 'a.mkv'));
+  assert.ok(!looksLikeImage(mp4, 'a.mkv'));
+  assert.equal(contentTypeFor('a.mkv'), 'video/x-matroska');
   assert.ok(!looksLikeImage(webm, 'a.mp4'));
   assert.ok(!looksLikeImage(mp4, 'a.webm'));
   assert.ok(!looksLikeImage(makePng().subarray(0, 16), 'a.mp4'));
@@ -287,17 +290,17 @@ test('upload: videos are accepted up to their own, larger limit', async (t) => {
 });
 
 test("a video is kept for the length the host reports, plus the pad, not for the interval", async (t) => {
-  const c = await setup(t, { appOptions: { videoPadMs: 150 }, hostSetup: (h) => { h.videoDurationMs = 400; }, state: { interval: 3 } });
+  const c = await setup(t, { appOptions: { videoPadMs: 150 }, hostSetup: (h) => { h.videoDurationMs = 3400; }, state: { interval: 3 } });
   await c.showing('a.png');
   await c.post('/api/next');
   const started = Date.now();
   const s = await c.showing('clip.mp4');
   assert.match(c.host.setImages.at(-1), /\/img\/clip\.mp4\?v=\d+$/);
   const wait = s.nextAt - s.now;
-  assert.ok(wait > 300 && wait <= 550, `timer set to the video's length + pad, got ${wait}`);
+  assert.ok(wait > 3300 && wait <= 3550, `timer set to the video's length + pad, got ${wait}`);
   await c.showing('z.png');
   const took = Date.now() - started;
-  assert.ok(took >= 500 && took < 2500, `advanced after ~550 ms rather than 3 s, took ${took}`);
+  assert.ok(took >= 3500 && took < 5500, `advanced after ~3550 ms rather than 3 s, took ${took}`);
   // Back to the normal interval for a picture.
   const after = await c.status();
   assert.ok(after.nextAt - after.now > 2000);
@@ -305,7 +308,7 @@ test("a video is kept for the length the host reports, plus the pad, not for the
 
 test("the next picture is asked for before a video ends, so the change runs over its last moments", async (t) => {
   // The host accepts a picture at once and starts it 2 s later; the video is 6 s long.
-  const c = await setup(t, { hostSetup: (h) => { h.videoDurationMs = 6000; h.reportClock = true; }, state: { interval: 30 } });
+  const c = await setup(t, { hostSetup: (h) => { h.videoDurationMs = 6000; h.reportClock = true; }, state: { interval: 5 } });
   await c.showing('a.png');
   await c.post('/api/next');
   const s = await c.showing('clip.mp4');
@@ -453,8 +456,44 @@ test('a host that ignores seekVideo is sent the same video again', async (t) => 
   await waitFor(() => c.host.setImages.length === 3, { what: 'second fallback' });
 });
 
-test('with another item to show, the video is not looped: the slideshow moves on 3.5 s before it ends', async (t) => {
-  const c = await loopSetup(t, { others: ['z.png'] });
+test('a video shorter than the interval loops until the interval is over, then the slideshow moves on', async (t) => {
+  const c = await loopSetup(t, { others: ['z.png'], state: { interval: 30 } });
+  // Shown at 0, image.at 2 s later, 10 s long: it ends at 12 s, 22.25 s and 32.5 s.
+  c.clock.advance(11999);
+  await c.settle();
+  assert.deepEqual(c.seeks(), [], 'not before the end');
+  c.clock.advance(1);
+  await waitFor(() => c.seeks().length === 1, { what: 'first loop' });
+  assert.deepEqual(c.seeks()[0], { type: 'seekVideo', positionMs: 0 });
+  await c.settle();
+  c.clock.advance(10250);
+  await waitFor(() => c.seeks().length === 2, { what: 'second loop' });
+  await c.settle();
+  assert.equal((await c.status()).current, 'clip.mp4');
+  // The interval is over at 30 s: the third round is cut short, with no seek at the hand-over.
+  c.clock.advance(7749);
+  await c.settle();
+  assert.equal((await c.status()).current, 'clip.mp4');
+  c.clock.advance(1);
+  await waitFor(async () => (await c.status()).current === 'z.png', { what: 'advance at the interval' });
+  c.clock.advance(5000);
+  await c.settle();
+  assert.equal(c.seeks().length, 2);
+  assert.equal(c.host.setImages.length, 2, 'the video itself was sent once');
+});
+
+test('a short video is not started over when the next picture is due as it ends', async (t) => {
+  const c = await loopSetup(t, { others: ['z.png'], state: { interval: 12 } });
+  c.clock.advance(11999);
+  await c.settle();
+  c.clock.advance(1);
+  await waitFor(async () => (await c.status()).current === 'z.png', { what: 'advance' });
+  await c.settle();
+  assert.deepEqual(c.seeks(), []);
+});
+
+test('with another item to show, a video longer than the interval is not looped: the slideshow moves on 3.5 s before it ends', async (t) => {
+  const c = await loopSetup(t, { others: ['z.png'], state: { interval: 5 } });
   c.clock.advance(8499);
   await c.settle();
   assert.equal((await c.status()).current, 'clip.mp4');
@@ -473,8 +512,9 @@ test('paused on a video: it loops; resumed: it stops looping and moves on', asyn
   await c.settle();
   assert.equal((await c.status()).current, 'clip.mp4');
 
+  await c.post('/api/settings', { interval: 5 }); // shorter than the video: it is no longer one that loops
   await c.post('/api/resume');
-  c.clock.advance(60000);
+  c.clock.advance(5000);
   await waitFor(async () => (await c.status()).current === 'z.png', { what: 'advance after resume' });
   assert.equal(c.seeks().length, 2, 'no more looping once it will be replaced');
 });

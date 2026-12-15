@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const { Library } = require('./pictures');
+const { Library, sanitizeFilename } = require('./pictures');
+const { PhotoIndex, PHOTO_KINDS } = require('./photoindex');
 const { Slideshow, MIN_INTERVAL, MAX_INTERVAL, DEFAULT_INTERVAL } = require('./slideshow');
 const { HostLink, buildImageUrl, normalizeAddress, CONTROL_PORT } = require('./hostlink');
 const { createDiscovery } = require('./discovery');
@@ -23,8 +24,20 @@ const TRANSITION_MS = 1500; // how long the host's transitions take
 const PREPARE_MS = 1000; // how long the host needs to take in a picture, until it has been measured
 const MAX_PREPARE_MS = 30000;
 const LOOP_FALLBACK_MS = 2000; // how long a looping seekVideo may go unanswered
+const LOOP_MIN_LEFT_MS = 1000; // a short video is not started over with less than this left of its turn
 const STATE_WAIT_MS = 3000; // how long to wait for the answer to getState
-const SOURCES = ['folder', 'giphy', 'both'];
+const SOURCES = ['folder', 'giphy', 'both', 'photos', 'folder+photos', 'all'];
+const PHOTO_BATCH = 24; // how many pictures of the photo index are on offer at a time
+const PHOTO_KEEP_SHOWN = 4; // the last few that were shown stay, for "previous"
+
+/** Which of the three kinds of source a `source` setting takes pictures from. */
+function sourceUses(source) {
+  return {
+    folder: ['folder', 'both', 'folder+photos', 'all'].includes(source),
+    giphy: ['giphy', 'both', 'all'].includes(source),
+    photos: ['photos', 'folder+photos', 'all'].includes(source),
+  };
+}
 const GIPHY_PREFIX = 'giphy:';
 
 /** Slideshow key of a GIPHY item. Folder pictures use their file name, which always has an extension. */
@@ -68,6 +81,9 @@ function loadSettings(file) {
     if (typeof o.giphyQuery === 'string') s.giphyQuery = o.giphyQuery.slice(0, 100);
     if (RATINGS.includes(o.giphyRating)) s.giphyRating = o.giphyRating;
     if (isGiphyKey(o.giphyKey)) s.giphyKey = o.giphyKey;
+    if (PHOTO_KINDS.includes(o.photosKinds)) s.photosKinds = o.photosKinds;
+    if (typeof o.photosDb === 'string' && o.photosDb) s.photosDb = o.photosDb;
+    if (typeof o.photosRoot === 'string' && o.photosRoot) s.photosRoot = o.photosRoot;
     if (o.views && typeof o.views === 'object' && !Array.isArray(o.views)) {
       const views = {};
       for (const [name, v] of Object.entries(o.views)) {
@@ -130,7 +146,17 @@ function createApp(opts = {}) {
     giphyQuery: saved.giphyQuery || '',
     giphyRating: saved.giphyRating || 'g',
     giphyKey: saved.giphyKey || '',
+    photosKinds: saved.photosKinds || 'both',
   };
+  // The photo index (a database of a photo collection and the folder it describes) is only ever
+  // named when the server is started; it is remembered for the next start.
+  const photosDb = opts.photosDb || saved.photosDb || null;
+  const photosRoot = opts.photosRoot || saved.photosRoot || null;
+  const photoIndex = new PhotoIndex({ db: photosDb, root: photosRoot, log, now, ...(opts.photoIndexOptions || {}) });
+  const photoBatchSize = opts.photoBatch ?? PHOTO_BATCH;
+  let photoBatch = []; // { id, name, source, title, shown, gone }
+  let photoSeq = 0;
+  const photoShown = []; // names, oldest first
 
   const library = new Library({
     dir,
@@ -221,7 +247,7 @@ function createApp(opts = {}) {
 
   function configureGiphy() {
     giphy.configure({
-      enabled: feed.source !== 'folder',
+      enabled: sourceUses(feed.source).giphy,
       key: effectiveKey(),
       query: feed.giphyQuery,
       rating: feed.giphyRating,
@@ -230,20 +256,52 @@ function createApp(opts = {}) {
 
   /** What the slideshow runs over: folder pictures by name, then GIPHY in API order. */
   function itemKeys() {
-    const folder = feed.source !== 'giphy' ? library.names : [];
-    const remote = feed.source !== 'folder' ? giphy.items.map((i) => giphyKey(i.id)) : [];
+    const uses = sourceUses(feed.source);
+    // Pictures of the photo index go by their own names in the library, in the order they were drawn.
+    const mine = library.names.filter((n) => !library.get(n).external);
+    const drawn = library.names.filter((n) => library.get(n).external);
+    const folder = [...(uses.folder ? mine : []), ...(uses.photos ? drawn : [])];
+    const remote = uses.giphy ? giphy.items.map((i) => giphyKey(i.id)) : [];
     // After a restart the GIPHY list is not there yet: keep the saved picture
     // in place until the first answer says whether it still exists.
     if (resumeGiphy && giphy.state !== 'loading') resumeGiphy = null;
-    if (resumeGiphy && feed.source !== 'folder' && !remote.includes(resumeGiphy)) remote.push(resumeGiphy);
+    if (resumeGiphy && uses.giphy && !remote.includes(resumeGiphy)) remote.push(resumeGiphy);
     return [...folder, ...remote];
   }
 
   function titleOf(key) {
     const id = giphyIdOf(key);
-    if (!id) return key;
+    if (!id) {
+      const e = library.get(key);
+      return e && e.external ? e.title : key;
+    }
     const item = giphy.item(id);
     return item ? item.title : `GIPHY ${id}`;
+  }
+
+  /**
+   * Keeps a small, ever-changing hand of random pictures from the photo index on offer: once one
+   * has been shown it is swapped for a new one (the last few stay, so "previous" still works).
+   */
+  function dealPhotos() {
+    const before = photoBatch.map((p) => p.name).join('\n');
+    if (!sourceUses(feed.source).photos || !photoIndex.configured) {
+      photoBatch = [];
+      photoShown.length = 0;
+    } else {
+      const recent = new Set(photoShown.slice(-PHOTO_KEEP_SHOWN));
+      photoBatch = photoBatch.filter((p) => !p.gone && (!p.shown || p.name === slideshow.current || recent.has(p.name)));
+      const fresh = photoIndex.take(photoBatchSize - photoBatch.length, feed.photosKinds, new Set(photoBatch.map((p) => p.id)));
+      for (const row of fresh) {
+        const safe = sanitizeFilename(row.name);
+        if (!safe) continue;
+        // "~" never occurs in the name of an uploaded picture; the counter keeps them in the order drawn.
+        const name = `gp~${String(++photoSeq).padStart(6, '0')}~${safe}`;
+        photoBatch.push({ id: row.id, name, source: row.file, title: row.album ? `${row.album} / ${row.name}` : row.name, shown: false, gone: false });
+      }
+      while (photoShown.length > 50) photoShown.shift();
+    }
+    if (photoBatch.map((p) => p.name).join('\n') !== before) library.setExtras(photoBatch);
   }
 
   function refreshItems() {
@@ -320,7 +378,9 @@ function createApp(opts = {}) {
     const key = slideshow.current;
     const url = wantedUrl();
     if (!url || hostImage.url !== url) return;
-    const mine = giphyIdOf(key) ? null : key;
+    const shownEntry = library.get(key);
+    // Only pictures of the folder keep a view: the others come and go.
+    const mine = giphyIdOf(key) || (shownEntry && shownEntry.external) ? null : key;
     if (viewFor !== url) {
       viewFor = url;
       const want = (mine && views.get(mine)) || DEFAULT_VIEW;
@@ -512,8 +572,14 @@ function createApp(opts = {}) {
   });
   link.on('message', onMessage);
 
+  /** A video shorter than the interval: it stays for the interval, like a picture, and loops meanwhile. */
+  function shortVideo(durationMs) {
+    return durationMs > 0 && durationMs < slideshow.interval * 1000;
+  }
+
   /**
    * A video is kept for its own length (plus a little) instead of the normal
+   * interval, unless it is shorter than the interval: then it keeps the
    * interval. `fromHost` is the length the host reported for what it shows;
    * until then ffprobe's answer on this machine is used.
    */
@@ -523,6 +589,11 @@ function createApp(opts = {}) {
     if (!entry || !entry.video) return;
     const onWall = hostImage && hostImage.durationMs > 0 && hostImage.url === wantedUrl();
     if (fromState && onWall) {
+      if (shortVideo(hostImage.durationMs)) {
+        // Back to the interval if this machine had taken it for a longer one.
+        if (slideshow.holdMs !== null) slideshow.setHold(null);
+        return;
+      }
       // The video ends at image.at + durationMs on the host's clock; `at`
       // moves when someone seeks, and the advance moves with it.
       const remaining = hostImage.at
@@ -532,7 +603,7 @@ function createApp(opts = {}) {
       return;
     }
     if (slideshow.holdMs !== null) return; // already timed; do not restart on every re-scan
-    if (!(entry.durationMs > 0)) return;
+    if (!(entry.durationMs > 0) || shortVideo(entry.durationMs)) return;
     slideshow.setHold(Math.round(entry.durationMs) + videoPadMs);
   }
 
@@ -560,8 +631,9 @@ function createApp(opts = {}) {
   }
 
   /**
-   * A video that nothing is going to replace (it is the only item, or the
-   * slideshow is paused) starts over when it ends: seekVideo to 0 right at
+   * A video that nothing is going to replace when it ends (it is the only
+   * item, the slideshow is paused, or it is shorter than the interval and
+   * stays for the interval) starts over when it ends: seekVideo to 0 right at
    * the end, every time. A host that does not answer the seek with a new
    * state (an older build) is sent the same picture again instead.
    */
@@ -571,10 +643,12 @@ function createApp(opts = {}) {
     const entry = slideshow.current === null ? null : library.get(slideshow.current);
     if (!entry || !entry.video) return;
     if (!hostImage || !(hostImage.durationMs > 0) || hostImage.url !== wantedUrl()) return;
-    const replaced = slideshow.names.length > 1 && !slideshow.paused;
-    if (replaced) return; // the slideshow moves on by itself
+    const moving = slideshow.names.length > 1 && !slideshow.paused;
+    if (moving && !shortVideo(hostImage.durationMs)) return; // the slideshow moves on at its end
     const startedAt = hostImage.at || videoSeenAt + hostClockOffset;
     const remaining = startedAt + hostImage.durationMs - hostNow();
+    // No new round when the next picture is due as this one ends.
+    if (moving && slideshow.nextAt !== null && now() + remaining > slideshow.nextAt - LOOP_MIN_LEFT_MS) return;
     loopTimer = timers.setTimeout(() => {
       loopTimer = null;
       const before = hostImage;
@@ -650,7 +724,13 @@ function createApp(opts = {}) {
 
   function rescan() {
     const before = library.get(slideshow.current);
+    dealPhotos();
     const names = library.scan();
+    // One that cannot be converted is dropped at the next deal.
+    for (const p of photoBatch) {
+      const problem = library.unlisted.get(p.name);
+      if (problem && !problem.pending) p.gone = true;
+    }
     refreshItems();
     if (!slideshow.names.length) {
       if (!emptyLogged) log(feed.source === 'folder' ? `no pictures in ${dir} yet` : 'nothing to show yet');
@@ -666,6 +746,14 @@ function createApp(opts = {}) {
   }
 
   function deletePicture(name) {
+    const drawn = photoBatch.find((p) => p.name === name);
+    if (drawn) {
+      // From the photo index: only taken off the list, the file itself is never touched.
+      drawn.gone = true;
+      library.setExtras(photoBatch.filter((p) => !p.gone));
+      rescan();
+      return true;
+    }
     rescan();
     const entry = library.get(name) || library.unlisted.get(name);
     if (!entry) return false;
@@ -712,6 +800,11 @@ function createApp(opts = {}) {
     if (feed.giphyQuery) settings.giphyQuery = feed.giphyQuery;
     if (feed.giphyRating !== 'g') settings.giphyRating = feed.giphyRating;
     if (feed.giphyKey) settings.giphyKey = feed.giphyKey;
+    if (feed.photosKinds !== 'both') settings.photosKinds = feed.photosKinds;
+    if (photosDb) settings.photosDb = photosDb;
+    if (photosRoot) settings.photosRoot = photosRoot;
+    // A picture of the photo index is not there after a restart.
+    if (typeof settings.current === 'string' && settings.current.startsWith('gp~')) delete settings.current;
     if (slideshow.cameras) settings.cameras = true;
     if (views.size) settings.views = Object.fromEntries(views);
     const text = JSON.stringify(settings);
@@ -730,6 +823,11 @@ function createApp(opts = {}) {
     if (wallSend(setCameras(on))) log(on ? 'camera turn' : 'camera turn over');
   });
   slideshow.on('show', () => {
+    const drawn = photoBatch.find((p) => p.name === slideshow.current);
+    if (drawn && !drawn.shown) {
+      drawn.shown = true;
+      photoShown.push(drawn.name);
+    }
     holdVideo();
     push();
     evictGiphy();
@@ -748,6 +846,7 @@ function createApp(opts = {}) {
     const e = library.get(key);
     const q = `${encodeURIComponent(key)}?v=${e ? e.mtime : 0}`;
     const item = { key, kind: 'folder', name: key, title: key, thumb: `/thumb/${q}`, full: `/img/${q}` };
+    if (e && e.external) Object.assign(item, { kind: 'photos', title: e.title });
     if (e && e.video) Object.assign(item, { video: true, durationMs: e.durationMs });
     return item;
   }
@@ -808,7 +907,9 @@ function createApp(opts = {}) {
       nextAt: slideshow.nextAt,
       now: now(),
       lastError,
-      pictures: library.list().map((e) => ({ name: e.name, mtime: e.mtime, size: e.size })),
+      pictures: library.list().filter((e) => !e.external).map((e) => ({ name: e.name, mtime: e.mtime, size: e.size })),
+      // The photo index: whether one was named at start, what is drawn from it, and why it cannot be read.
+      photos: { ...photoIndex.status(), kinds: feed.photosKinds },
       items: slideshow.names.map(describe),
       skipped: library.problems(),
       // Pictures that are shown, but not as intended (for instance a GIF that could not be shrunk).
@@ -823,6 +924,7 @@ function createApp(opts = {}) {
         maxInterval: MAX_INTERVAL,
         gifMax: library.gifMax,
         sources: SOURCES,
+        photosKinds: PHOTO_KINDS,
         ratings: RATINGS,
         transitions: TRANSITIONS,
         overlays: OVERLAYS,
@@ -861,11 +963,11 @@ function createApp(opts = {}) {
     resume: () => slideshow.resume(),
     setCameras: (on) => slideshow.setCameras(on),
     /** Values must already be validated (see http.js). */
-    applySettings: ({ interval, shuffle, source, giphyQuery, giphyRating, giphyKey } = {}) => {
+    applySettings: ({ interval, shuffle, source, giphyQuery, giphyRating, giphyKey, photosKinds } = {}) => {
       if (interval !== undefined) slideshow.setInterval(interval);
       if (shuffle !== undefined) slideshow.setShuffle(shuffle);
       let changed = false;
-      for (const [k, v] of Object.entries({ source, giphyQuery, giphyRating, giphyKey })) {
+      for (const [k, v] of Object.entries({ source, giphyQuery, giphyRating, giphyKey, photosKinds })) {
         if (v !== undefined && feed[k] !== v) {
           feed[k] = v;
           changed = true;
@@ -873,7 +975,9 @@ function createApp(opts = {}) {
       }
       if (changed) {
         configureGiphy();
-        refreshItems();
+        // Another kind of picture: the ones on offer that are not of that kind go.
+        if (photosKinds !== undefined) for (const p of photoBatch) if (p.name !== slideshow.current) p.gone = true;
+        rescan();
         persist();
       }
     },

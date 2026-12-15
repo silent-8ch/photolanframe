@@ -19,11 +19,52 @@ import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
+/** What differs between the computers the host runs on (a Mac or a Windows PC). */
+object Platform {
+    val windows: Boolean = System.getProperty("os.name", "").startsWith("Windows")
+
+    /**
+     * Windows wakes sleeping threads only every 15.6 ms unless a program asks for better, and the JVM
+     * asks only while some thread is in a sleep that is not a multiple of 10 ms: measured here,
+     * `sleep(20)` took 30 ms. A thread that sleeps for ever keeps the 1 ms timer on, so the render
+     * loops wake when they mean to. Does nothing elsewhere.
+     */
+    fun preciseSleeps() {
+        if (!windows) return
+        Thread {
+            try { Thread.sleep(Long.MAX_VALUE) } catch (e: InterruptedException) { }
+        }.apply { isDaemon = true; name = "pw-timer-resolution"; start() }
+    }
+
+    /**
+     * Full path of an external tool: in `PHOTOWALL_FFMPEG_DIR` if that is set, else Homebrew's place
+     * on a Mac, else the first match on the PATH. When it is nowhere, the Homebrew path (which then
+     * simply does not exist).
+     */
+    fun find(
+        name: String,
+        windows: Boolean = Platform.windows,
+        dir: String? = System.getenv("PHOTOWALL_FFMPEG_DIR"),
+        path: String? = System.getenv("PATH")
+    ): String {
+        val file = if (windows) "$name.exe" else name
+        val dirs = ArrayList<String>()
+        if (!dir.isNullOrBlank()) dirs.add(dir)
+        if (!windows) dirs.add("/opt/homebrew/bin")
+        if (path != null) dirs.addAll(path.split(File.pathSeparatorChar).map { it.trim().trim('"') }.filter { it.isNotEmpty() })
+        for (d in dirs) {
+            val f = File(d, file)
+            if (f.isFile && f.canExecute()) return f.path
+        }
+        return "/opt/homebrew/bin/$name"
+    }
+}
+
 /** Where the external tools live and which optional features are on. */
 class Tools(
-    val ffmpeg: String = "/opt/homebrew/bin/ffmpeg",
-    val ffprobe: String = "/opt/homebrew/bin/ffprobe",
-    val ffplay: String = "/opt/homebrew/bin/ffplay",
+    val ffmpeg: String = Platform.find("ffmpeg"),
+    val ffprobe: String = Platform.find("ffprobe"),
+    val ffplay: String = Platform.find("ffplay"),
     val audio: Boolean = true
 ) {
     val haveFfmpeg: Boolean get() = File(ffmpeg).canExecute()
